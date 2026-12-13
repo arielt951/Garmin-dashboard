@@ -1,0 +1,468 @@
+package com.garmin.pixeldashboard.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+@Serializable
+data class DashboardSnapshot(
+    @SerialName("synced_at") val syncedAt: String = "",
+    val date: String = "",
+    @SerialName("device_name") val deviceName: String = "Garmin",
+    val readiness: ReadinessData = ReadinessData(),
+    @SerialName("recovery_details") val recoveryDetails: RecoveryDetailsData = RecoveryDetailsData(),
+    @SerialName("training_status") val trainingStatus: TrainingStatusData = TrainingStatusData(),
+    @SerialName("load_focus") val loadFocus: LoadFocusData = LoadFocusData(),
+    val fitness: FitnessData = FitnessData(),
+    val sensors: SensorData = SensorData(),
+    val weekly: WeeklyData = WeeklyData(),
+    @SerialName("latest_activity") val latestActivity: LatestActivityData? = null,
+    @SerialName("last_run") val lastRun: LatestActivityData? = null,
+    @SerialName("last_strength") val lastStrength: LastStrengthData? = null,
+    @SerialName("from_cache") val fromCache: Boolean = false,
+    val stale: Boolean = false,
+    val error: String? = null
+) {
+    fun shortSyncTime(): String {
+        if (syncedAt.isBlank()) return "--:--"
+        return runCatching {
+            val odt = OffsetDateTime.parse(syncedAt)
+            odt.atZoneSameInstant(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("HH:mm"))
+        }.getOrElse {
+            val tIndex = syncedAt.indexOf('T')
+            if (tIndex == -1 || syncedAt.length < tIndex + 6) "--:--"
+            else syncedAt.substring(tIndex + 1, tIndex + 6)
+        }
+    }
+
+    companion object {
+        fun samplePlaceholder(): DashboardSnapshot = DashboardSnapshot(
+            syncedAt = "2026-01-01T08:00:00+00:00",
+            date = "2026-01-01",
+            deviceName = "Garmin Watch · Demo",
+            readiness = ReadinessData(
+                score = 74,
+                level = "HIGH",
+                recoveryHours = 8.0,
+                state = "recovering",
+                feedback = "READY_TO_TRAIN",
+                recoveryFactorPercent = 82,
+                recoveryFactorFeedback = "GOOD",
+                acwrFactorPercent = 86,
+                acwrFactorFeedback = "GOOD",
+                sleepFactorPercent = 79,
+                sleepFactorFeedback = "GOOD"
+            ),
+            recoveryDetails = RecoveryDetailsData(
+                sleepScore = 84,
+                sleepDurationHours = 7.6,
+                sleepQualifier = "GOOD",
+                hrvStatus = "BALANCED",
+                hrvWeeklyAvg = 62,
+                hrvLastNight = 65,
+                hrvBaselineLow = 54,
+                hrvBaselineHigh = 74
+            ),
+            trainingStatus = TrainingStatusData(
+                status = "Productive",
+                acuteLoad = 320,
+                chronicLoad = 280,
+                loadRatio = 1.14,
+                acwrStatus = "OPTIMAL",
+                optimalMin = 220,
+                optimalMax = 410
+            ),
+            loadFocus = LoadFocusData(
+                feedback = "BALANCED",
+                aerobicLow = LoadBand(280, 180, 420, "within"),
+                aerobicHigh = LoadBand(360, 260, 520, "within"),
+                anaerobic = LoadBand(140, 0, 240, "within")
+            ),
+            fitness = FitnessData(
+                vo2Max = 52.0,
+                vo2MaxDisplay = 52,
+                vo2MaxTrend = "up",
+                ltPaceSecPerKm = 285,
+                ltPaceDisplay = "4:45 /km",
+                ltHrBpm = 175,
+                runningFtpWatts = 350,
+                powerToWeight = 4.65,
+                enduranceScore = 6200,
+                enduranceClassification = "Trained",
+                hillScore = 32,
+                hillStrengthScore = 24,
+                hillEnduranceScore = 8,
+                fitnessAge = 26.0,
+                chronologicalAge = 29,
+                achievableFitnessAge = 21.0,
+                racePredictions = RacePredictionsData(
+                    time5k = "21:45",
+                    time10k = "46:30",
+                    timeHalfMarathon = "1:45:00",
+                    timeMarathon = "3:52:00"
+                )
+            ),
+            sensors = SensorData(
+                bodyBattery = 82,
+                bodyBatteryHigh = 95,
+                bodyBatteryLow = 42,
+                bodyBatteryCharged = 55,
+                bodyBatteryDrained = 13,
+                restingHr = 54,
+                rhr7dAvg = 55,
+                minHr = 48,
+                maxHr = 168,
+                stressAvg = 22,
+                maxStress = 64,
+                steps = 6400,
+                stepGoal = 10000,
+                activeCalories = 480,
+                totalCalories = 1850
+            ),
+            weekly = WeeklyData(
+                weekStart = "2026-01-01",
+                intensityMinutes = 185,
+                intensityGoal = 150,
+                moderateMinutes = 45,
+                vigorousMinutes = 70,
+                runsCount = 1,
+                strengthCount = 2,
+                otherCount = 0
+            ),
+            latestActivity = LatestActivityData(
+                name = "Running",
+                type = "running",
+                startTime = "2026-01-01 07:00:00",
+                durationSeconds = 1800,
+                distanceMeters = 6000.0,
+                avgHrBpm = 158,
+                maxHrBpm = 176,
+                calories = 460,
+                paceDisplay = "5:00 /km",
+                elevationGainM = 48,
+                elevationLossM = 46,
+                avgCadence = 170,
+                avgPowerWatts = 340,
+                aerobicTe = 3.6,
+                anaerobicTe = 0.2,
+                trainingEffectLabel = "TEMPO",
+                activityLoad = 115,
+                splits = listOf(
+                    ActivitySplit(1, 1000.0, 305, "5:05 /km", 148, 158, 8),
+                    ActivitySplit(2, 1000.0, 298, "4:58 /km", 159, 166, 12),
+                    ActivitySplit(3, 1000.0, 297, "4:57 /km", 164, 174, 6)
+                )
+            ),
+            lastRun = LatestActivityData(
+                name = "Running",
+                type = "running",
+                startTime = "2026-01-01 07:00:00",
+                durationSeconds = 1800,
+                distanceMeters = 6000.0,
+                avgHrBpm = 158,
+                maxHrBpm = 176,
+                calories = 460,
+                paceDisplay = "5:00 /km",
+                elevationGainM = 48,
+                elevationLossM = 46,
+                avgCadence = 170,
+                avgPowerWatts = 340,
+                aerobicTe = 3.6,
+                anaerobicTe = 0.2,
+                trainingEffectLabel = "TEMPO",
+                activityLoad = 115,
+                splits = listOf(
+                    ActivitySplit(1, 1000.0, 305, "5:05 /km", 148, 158, 8),
+                    ActivitySplit(2, 1000.0, 298, "4:58 /km", 159, 166, 12),
+                    ActivitySplit(3, 1000.0, 297, "4:57 /km", 164, 174, 6)
+                )
+            ),
+            lastStrength = LastStrengthData(
+                name = "Strength",
+                startTime = "2025-12-31 18:00:00",
+                durationSeconds = 2100,
+                avgHrBpm = 128,
+                maxHrBpm = 162,
+                calories = 310,
+                totalSets = 16,
+                totalReps = 148,
+                totalVolumeKg = 2240,
+                summaryLine = "16 sets · 2,240 kg · Squat 70kg · Pull-Up 32r",
+                exercises = listOf(
+                    StrengthExerciseSummary("Squat", 4, 32, 70.0, 1920),
+                    StrengthExerciseSummary("Pull-Up", 4, 32, 0.0, 0),
+                    StrengthExerciseSummary("Push-Up", 4, 48, 0.0, 0),
+                    StrengthExerciseSummary("Bench Press", 4, 36, 40.0, 320)
+                ),
+                setDetails = listOf(
+                    StrengthSetDetail(1, "Squat", 10, 50.0, 34),
+                    StrengthSetDetail(2, "Squat", 8, 60.0, 36),
+                    StrengthSetDetail(3, "Squat", 7, 70.0, 38),
+                    StrengthSetDetail(4, "Pull-Up", 10, 0.0, 25)
+                )
+            )
+        )
+    }
+}
+
+@Serializable
+data class ReadinessData(
+    val score: Int? = null,
+    val level: String = "UNKNOWN",
+    @SerialName("recovery_hours") val recoveryHours: Double? = null,
+    val state: String = "unknown",
+    val feedback: String? = null,
+    @SerialName("recovery_factor_percent") val recoveryFactorPercent: Int? = null,
+    @SerialName("recovery_factor_feedback") val recoveryFactorFeedback: String? = null,
+    @SerialName("sleep_factor_percent") val sleepFactorPercent: Int? = null,
+    @SerialName("sleep_factor_feedback") val sleepFactorFeedback: String? = null,
+    @SerialName("sleep_history_factor_percent") val sleepHistoryFactorPercent: Int? = null,
+    @SerialName("sleep_history_factor_feedback") val sleepHistoryFactorFeedback: String? = null,
+    @SerialName("hrv_factor_percent") val hrvFactorPercent: Int? = null,
+    @SerialName("hrv_factor_feedback") val hrvFactorFeedback: String? = null,
+    @SerialName("stress_history_factor_percent") val stressHistoryFactorPercent: Int? = null,
+    @SerialName("stress_history_factor_feedback") val stressHistoryFactorFeedback: String? = null,
+    @SerialName("acwr_factor_percent") val acwrFactorPercent: Int? = null,
+    @SerialName("acwr_factor_feedback") val acwrFactorFeedback: String? = null
+)
+
+@Serializable
+data class RecoveryDetailsData(
+    @SerialName("sleep_score") val sleepScore: Int? = null,
+    @SerialName("sleep_duration_hours") val sleepDurationHours: Double? = null,
+    @SerialName("sleep_qualifier") val sleepQualifier: String? = null,
+    @SerialName("hrv_status") val hrvStatus: String? = null,
+    @SerialName("hrv_weekly_avg") val hrvWeeklyAvg: Int? = null,
+    @SerialName("hrv_last_night") val hrvLastNight: Int? = null,
+    @SerialName("hrv_baseline_low") val hrvBaselineLow: Int? = null,
+    @SerialName("hrv_baseline_high") val hrvBaselineHigh: Int? = null
+)
+
+@Serializable
+data class TrainingStatusData(
+    val status: String = "No Status",
+    @SerialName("status_raw") val statusRaw: String? = null,
+    @SerialName("acute_load") val acuteLoad: Int? = null,
+    @SerialName("chronic_load") val chronicLoad: Int? = null,
+    @SerialName("load_ratio") val loadRatio: Double? = null,
+    @SerialName("acwr_status") val acwrStatus: String = "UNKNOWN",
+    @SerialName("optimal_min") val optimalMin: Int? = null,
+    @SerialName("optimal_max") val optimalMax: Int? = null
+) {
+    fun acuteProgressFraction(): Float {
+        val acute = acuteLoad ?: return 0f
+        val maxRef = ((optimalMax ?: 400) * 1.4f).coerceAtLeast(acute.toFloat())
+        return (acute.toFloat() / maxRef).coerceIn(0.05f, 1f)
+    }
+}
+
+@Serializable
+data class LoadFocusData(
+    val feedback: String = "UNKNOWN",
+    @SerialName("aerobic_low") val aerobicLow: LoadBand = LoadBand(),
+    @SerialName("aerobic_high") val aerobicHigh: LoadBand = LoadBand(),
+    val anaerobic: LoadBand = LoadBand()
+)
+
+@Serializable
+data class LoadBand(
+    val load: Int = 0,
+    val min: Int = 0,
+    val max: Int = 0,
+    val status: String = "unknown"
+) {
+    fun progressFraction(): Float {
+        if (max <= 0) return 0f
+        return (load.toFloat() / max.toFloat()).coerceIn(0.05f, 1f)
+    }
+}
+
+@Serializable
+data class RacePredictionsData(
+    @SerialName("5k") val time5k: String? = null,
+    @SerialName("10k") val time10k: String? = null,
+    @SerialName("half_marathon") val timeHalfMarathon: String? = null,
+    @SerialName("marathon") val timeMarathon: String? = null
+)
+
+@Serializable
+data class FitnessData(
+    @SerialName("vo2_max") val vo2Max: Double? = null,
+    @SerialName("vo2_max_display") val vo2MaxDisplay: Int? = null,
+    @SerialName("vo2_max_trend") val vo2MaxTrend: String = "flat",
+    @SerialName("lt_pace_sec_per_km") val ltPaceSecPerKm: Int? = null,
+    @SerialName("lt_pace_display") val ltPaceDisplay: String? = null,
+    @SerialName("lt_hr_bpm") val ltHrBpm: Int? = null,
+    @SerialName("running_ftp_watts") val runningFtpWatts: Int? = null,
+    @SerialName("power_to_weight") val powerToWeight: Double? = null,
+    @SerialName("endurance_score") val enduranceScore: Int? = null,
+    @SerialName("endurance_classification") val enduranceClassification: String? = null,
+    @SerialName("hill_score") val hillScore: Int? = null,
+    @SerialName("hill_strength_score") val hillStrengthScore: Int? = null,
+    @SerialName("hill_endurance_score") val hillEnduranceScore: Int? = null,
+    @SerialName("fitness_age") val fitnessAge: Double? = null,
+    @SerialName("chronological_age") val chronologicalAge: Int? = null,
+    @SerialName("achievable_fitness_age") val achievableFitnessAge: Double? = null,
+    @SerialName("race_predictions") val racePredictions: RacePredictionsData? = null
+) {
+    fun vo2TrendSymbol(): String = when (vo2MaxTrend.lowercase()) {
+        "up" -> "↑"
+        "down" -> "↓"
+        else -> "→"
+    }
+
+    fun vo2WithTrend(): String {
+        val v = vo2Max?.toString() ?: return "--"
+        return "$v${vo2TrendSymbol()}"
+    }
+}
+
+@Serializable
+data class SensorData(
+    @SerialName("body_battery") val bodyBattery: Int? = null,
+    @SerialName("body_battery_high") val bodyBatteryHigh: Int? = null,
+    @SerialName("body_battery_low") val bodyBatteryLow: Int? = null,
+    @SerialName("body_battery_charged") val bodyBatteryCharged: Int? = null,
+    @SerialName("body_battery_drained") val bodyBatteryDrained: Int? = null,
+    @SerialName("resting_hr") val restingHr: Int? = null,
+    @SerialName("rhr_7d_avg") val rhr7dAvg: Int? = null,
+    @SerialName("min_hr") val minHr: Int? = null,
+    @SerialName("max_hr") val maxHr: Int? = null,
+    @SerialName("stress_avg") val stressAvg: Int? = null,
+    @SerialName("max_stress") val maxStress: Int? = null,
+    val steps: Int? = null,
+    @SerialName("step_goal") val stepGoal: Int? = null,
+    @SerialName("active_calories") val activeCalories: Int? = null,
+    @SerialName("total_calories") val totalCalories: Int? = null
+)
+
+@Serializable
+data class WeeklyData(
+    @SerialName("week_start") val weekStart: String = "",
+    @SerialName("intensity_minutes") val intensityMinutes: Int = 0,
+    @SerialName("intensity_goal") val intensityGoal: Int = 150,
+    @SerialName("moderate_minutes") val moderateMinutes: Int = 0,
+    @SerialName("vigorous_minutes") val vigorousMinutes: Int = 0,
+    @SerialName("runs_count") val runsCount: Int = 0,
+    @SerialName("strength_count") val strengthCount: Int = 0,
+    @SerialName("other_count") val otherCount: Int = 0
+) {
+    fun progressFraction(): Float {
+        if (intensityGoal <= 0) return 0f
+        return (intensityMinutes.toFloat() / intensityGoal.toFloat()).coerceIn(0f, 1f)
+    }
+}
+
+@Serializable
+data class ActivitySplit(
+    val lap: Int = 0,
+    @SerialName("distance_meters") val distanceMeters: Double = 0.0,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    @SerialName("pace_display") val paceDisplay: String? = null,
+    @SerialName("avg_hr_bpm") val avgHrBpm: Int? = null,
+    @SerialName("max_hr_bpm") val maxHrBpm: Int? = null,
+    @SerialName("elevation_gain_m") val elevationGainM: Int? = null
+)
+
+@Serializable
+data class LatestActivityData(
+    val id: Long? = null,
+    @SerialName("garmin_url") val garminUrl: String? = null,
+    val name: String = "Workout",
+    val type: String = "other",
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    @SerialName("distance_meters") val distanceMeters: Double = 0.0,
+    @SerialName("avg_hr_bpm") val avgHrBpm: Int? = null,
+    @SerialName("max_hr_bpm") val maxHrBpm: Int? = null,
+    val calories: Int? = null,
+    @SerialName("pace_display") val paceDisplay: String? = null,
+    @SerialName("elevation_gain_m") val elevationGainM: Int? = null,
+    @SerialName("elevation_loss_m") val elevationLossM: Int? = null,
+    @SerialName("avg_cadence") val avgCadence: Int? = null,
+    @SerialName("avg_power_watts") val avgPowerWatts: Int? = null,
+    @SerialName("aerobic_te") val aerobicTe: Double? = null,
+    @SerialName("anaerobic_te") val anaerobicTe: Double? = null,
+    @SerialName("training_effect_label") val trainingEffectLabel: String? = null,
+    @SerialName("activity_load") val activityLoad: Int? = null,
+    val splits: List<ActivitySplit> = emptyList()
+) {
+    fun resolvedGarminUrl(): String? =
+        garminUrl ?: id?.let { "https://connect.garmin.com/modern/activity/$it" }
+
+    fun durationDisplay(): String {
+        val totalMin = durationSeconds / 60
+        val hrs = totalMin / 60
+        val mins = totalMin % 60
+        val secs = durationSeconds % 60
+        return if (hrs > 0) "${hrs}h ${mins}m" else "${mins}:${secs.toString().padStart(2, '0')}"
+    }
+
+    fun shortDate(): String = startTime?.take(10)?.drop(5) ?: ""
+
+    fun summaryLine(): String {
+        val parts = mutableListOf<String>()
+        if (distanceMeters >= 100.0) {
+            parts.add(String.format("%.2f km", distanceMeters / 1000.0))
+        }
+        parts.add(durationDisplay())
+        paceDisplay?.let { parts.add(it) }
+        avgHrBpm?.let { parts.add("$it bpm") }
+        return parts.joinToString(" · ")
+    }
+}
+
+@Serializable
+data class StrengthExerciseSummary(
+    val name: String = "Exercise",
+    val sets: Int = 0,
+    @SerialName("total_reps") val totalReps: Int = 0,
+    @SerialName("max_weight_kg") val maxWeightKg: Double = 0.0,
+    @SerialName("volume_kg") val volumeKg: Int = 0
+) {
+    fun weightDisplay(): String {
+        if (maxWeightKg <= 0.0) return "BW"
+        return if (maxWeightKg % 1.0 == 0.0) "${maxWeightKg.toInt()} kg" else "$maxWeightKg kg"
+    }
+}
+
+@Serializable
+data class StrengthSetDetail(
+    @SerialName("set_number") val setNumber: Int = 0,
+    val exercise: String = "Exercise",
+    val reps: Int = 0,
+    @SerialName("weight_kg") val weightKg: Double = 0.0,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0
+) {
+    fun weightDisplay(): String {
+        if (weightKg <= 0.0) return "BW"
+        return if (weightKg % 1.0 == 0.0) "${weightKg.toInt()} kg" else "$weightKg kg"
+    }
+}
+
+@Serializable
+data class LastStrengthData(
+    val id: Long? = null,
+    @SerialName("garmin_url") val garminUrl: String? = null,
+    val name: String = "Strength",
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    @SerialName("avg_hr_bpm") val avgHrBpm: Int? = null,
+    @SerialName("max_hr_bpm") val maxHrBpm: Int? = null,
+    val calories: Int? = null,
+    @SerialName("total_sets") val totalSets: Int = 0,
+    @SerialName("total_reps") val totalReps: Int = 0,
+    @SerialName("total_volume_kg") val totalVolumeKg: Int = 0,
+    @SerialName("summary_line") val summaryLine: String = "",
+    val exercises: List<StrengthExerciseSummary> = emptyList(),
+    @SerialName("set_details") val setDetails: List<StrengthSetDetail> = emptyList()
+) {
+    fun resolvedGarminUrl(): String? =
+        garminUrl ?: id?.let { "https://connect.garmin.com/modern/activity/$it" }
+
+    fun durationMinutes(): Int = (durationSeconds + 30) / 60
+    fun shortDate(): String = startTime?.take(10)?.drop(5) ?: ""
+}

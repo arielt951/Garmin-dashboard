@@ -1,0 +1,97 @@
+package com.garmin.pixeldashboard.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val Context.dashboardDataStore by preferencesDataStore(name = "garmin_dashboard_store")
+
+data class DashboardConfig(
+    val serverUrl: String = "",
+    val apiKey: String = "",
+    val refreshMinutes: Int = 30,
+    val weeklyRunsGoal: Int = 2,
+    val weeklyStrengthGoal: Int = 3
+)
+
+data class StoredState(
+    val config: DashboardConfig = DashboardConfig(),
+    val snapshot: DashboardSnapshot? = null,
+    val lastError: String? = null
+)
+
+object DashboardStore {
+    private val KEY_SERVER_URL = stringPreferencesKey("server_url")
+    private val KEY_API_KEY = stringPreferencesKey("api_key")
+    private val KEY_REFRESH_MINUTES = intPreferencesKey("refresh_minutes")
+    private val KEY_WEEKLY_RUNS_GOAL = intPreferencesKey("weekly_runs_goal")
+    private val KEY_WEEKLY_STRENGTH_GOAL = intPreferencesKey("weekly_strength_goal")
+    private val KEY_SNAPSHOT_JSON = stringPreferencesKey("snapshot_json")
+    private val KEY_LAST_ERROR = stringPreferencesKey("last_error")
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    fun stateFlow(context: Context): Flow<StoredState> =
+        context.applicationContext.dashboardDataStore.data.map { prefs ->
+            val raw = prefs[KEY_SNAPSHOT_JSON]
+            val parsed = raw?.let {
+                runCatching { json.decodeFromString<DashboardSnapshot>(it) }.getOrNull()
+            }
+            StoredState(
+                config = DashboardConfig(
+                    serverUrl = prefs[KEY_SERVER_URL].orEmpty(),
+                    apiKey = prefs[KEY_API_KEY].orEmpty(),
+                    refreshMinutes = prefs[KEY_REFRESH_MINUTES] ?: 30,
+                    weeklyRunsGoal = prefs[KEY_WEEKLY_RUNS_GOAL] ?: 2,
+                    weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3
+                ),
+                snapshot = parsed,
+                lastError = prefs[KEY_LAST_ERROR]
+            )
+        }
+
+    suspend fun getState(context: Context): StoredState = stateFlow(context).first()
+
+    suspend fun saveConfig(
+        context: Context,
+        url: String,
+        apiKey: String,
+        refreshMinutes: Int,
+        weeklyRunsGoal: Int = 2,
+        weeklyStrengthGoal: Int = 3
+    ) {
+        val cleanUrl = url.trim().trimEnd('/')
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_SERVER_URL] = cleanUrl
+            prefs[KEY_API_KEY] = apiKey.trim()
+            prefs[KEY_REFRESH_MINUTES] = refreshMinutes.coerceIn(15, 180)
+            prefs[KEY_WEEKLY_RUNS_GOAL] = weeklyRunsGoal.coerceIn(0, 14)
+            prefs[KEY_WEEKLY_STRENGTH_GOAL] = weeklyStrengthGoal.coerceIn(0, 14)
+        }
+    }
+
+    suspend fun saveSnapshot(context: Context, snapshot: DashboardSnapshot) {
+        val encoded = json.encodeToString(snapshot)
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_SNAPSHOT_JSON] = encoded
+            prefs.remove(KEY_LAST_ERROR)
+        }
+    }
+
+    suspend fun saveError(context: Context, message: String) {
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_LAST_ERROR] = message
+        }
+    }
+}

@@ -1,0 +1,811 @@
+import base64
+import json
+import logging
+import os
+import tempfile
+import threading
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+from garminconnect import Garmin
+
+load_dotenv()
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("garmin-dashboard")
+
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min default
+FORCE_MIN_INTERVAL_SECONDS = int(os.getenv("FORCE_MIN_INTERVAL_SECONDS", "60"))
+API_KEY = os.getenv("DASHBOARD_API_KEY", "").strip()
+DISPLAY_TZ = os.getenv("DISPLAY_TZ", "").strip()
+WEEK_START_DAY = os.getenv("WEEK_START_DAY", "sunday").strip().lower()  # sunday or monday
+GARMIN_TOKENS_DIR = os.getenv("GARMIN_TOKENS_DIR", str(Path.home() / ".garminconnect"))
+GARMIN_TOKENS_B64 = os.getenv("GARMIN_TOKENS_B64", "").strip()
+GARMIN_TOKENS_B64_FILE = os.getenv(
+    "GARMIN_TOKENS_B64_FILE", str(Path.home() / ".garminconnect_base64")
+)
+CACHE_FILE = Path(os.getenv("CACHE_FILE", str(Path(__file__).parent / ".dashboard_cache.json")))
+
+app = FastAPI(title="Garmin Pixel Live Dashboard API", version="1.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+_client_lock = threading.Lock()
+_cache_lock = threading.Lock()
+_garmin_client: Optional[Garmin] = None
+_cached_payload: Optional[Dict[str, Any]] = None
+_cached_at: float = 0.0
+
+
+def _now_local() -> datetime:
+    if DISPLAY_TZ:
+        try:
+            return datetime.now(ZoneInfo(DISPLAY_TZ))
+        except Exception as exc:
+            logger.warning("Invalid DISPLAY_TZ '%s': %s", DISPLAY_TZ, exc)
+    return datetime.now().astimezone()
+
+
+def _load_disk_cache() -> None:
+    global _cached_payload, _cached_at
+    if CACHE_FILE.exists():
+        try:
+            raw = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+            _cached_payload = raw.get("payload")
+            _cached_at = float(raw.get("cached_at", 0.0))
+        except Exception as exc:
+            logger.warning("Failed to load disk cache: %s", exc)
+
+
+def _save_disk_cache(payload: Dict[str, Any], ts: float) -> None:
+    try:
+        CACHE_FILE.write_text(
+            json.dumps({"cached_at": ts, "payload": payload}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        logger.warning("Failed to save disk cache: %s", exc)
+
+
+def _init_garmin_client(force_relogin: bool = False) -> Garmin:
+    global _garmin_client
+    with _client_lock:
+        if _garmin_client is not None and not force_relogin:
+            return _garmin_client
+
+        # 1. Try local token directory (~/.garminconnect)
+        tokens_path = Path(GARMIN_TOKENS_DIR).expanduser()
+        if tokens_path.exists() and any(tokens_path.iterdir()):
+            logger.info("Authenticating Garmin using token directory: %s", tokens_path)
+            client = Garmin()
+            client.login(str(tokens_path))
+            _garmin_client = client
+            return client
+
+        # 2. Try base64 token string (env var or ~/.garminconnect_base64)
+        b64_token = GARMIN_TOKENS_B64
+        if not b64_token and Path(GARMIN_TOKENS_B64_FILE).expanduser().exists():
+            b64_token = Path(GARMIN_TOKENS_B64_FILE).expanduser().read_text(encoding="utf-8").strip()
+
+        if b64_token:
+            logger.info("Authenticating Garmin using base64 token payload")
+            client = Garmin()
+            try:
+                client.login(b64_token)
+            except Exception:
+                # Fallback if base64 encodes garmin_tokens.json directly
+                decoded = base64.b64decode(b64_token).decode("utf-8")
+                tmp_dir = Path(tempfile.mkdtemp(prefix="garmin_tokens_"))
+                (tmp_dir / "garmin_tokens.json").write_text(decoded, encoding="utf-8")
+                client.login(str(tmp_dir))
+            _garmin_client = client
+            return client
+
+        # 3. Fallback to email/password env vars
+        email = os.getenv("GARMIN_EMAIL", "").strip()
+        password = os.getenv("GARMIN_PASSWORD", "").strip()
+        if email and password:
+            logger.info("Authenticating Garmin using email/password")
+            client = Garmin(email, password)
+            client.login()
+            tokens_path.mkdir(parents=True, exist_ok=True)
+            client.client.dump(str(tokens_path))
+            _garmin_client = client
+            return client
+
+        raise RuntimeError(
+            "No Garmin credentials found. Provide ~/.garminconnect tokens, "
+            "GARMIN_TOKENS_B64, or GARMIN_EMAIL + GARMIN_PASSWORD."
+        )
+
+
+def _safe_call(name: str, fn, *args, **kwargs) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:
+        logger.warning("Garmin call %s failed: %s", name, exc)
+        return None
+
+
+def _format_pace(sec_per_km: Optional[float]) -> Optional[str]:
+    if not sec_per_km or sec_per_km <= 0:
+        return None
+    total = int(round(sec_per_km))
+    mins, secs = divmod(total, 60)
+    return f"{mins}:{secs:02d} /km"
+
+
+def _format_race_time(total_seconds: Optional[float]) -> Optional[str]:
+    if not total_seconds or total_seconds <= 0:
+        return None
+    total = int(round(total_seconds))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins}:{secs:02d}"
+
+
+def _clean_status_label(phrase: Optional[str]) -> str:
+    if not phrase:
+        return "No Status"
+    base = phrase.split("_")[0] if phrase.split("_")[-1].isdigit() else phrase
+    mapping = {
+        "PRODUCTIVE": "Productive",
+        "PEAKING": "Peaking",
+        "MAINTAINING": "Maintaining",
+        "RECOVERY": "Recovery",
+        "UNPRODUCTIVE": "Unproductive",
+        "DETRAINING": "Detraining",
+        "OVERREACHING": "Overreaching",
+        "STRAINED": "Strained",
+        "NO_STATUS": "No Status",
+    }
+    return mapping.get(base.upper(), base.replace("_", " ").title())
+
+
+def _clean_exercise_name(category: Optional[str], name: Optional[str]) -> str:
+    raw = name or category or "UNKNOWN"
+    if raw.upper() == "UNKNOWN":
+        return "Unlabeled"
+    return raw.replace("_", " ").title()
+
+
+def _band_status(val: float, low: float, high: float) -> str:
+    if val < low:
+        return "below"
+    if val > high:
+        return "above"
+    return "within"
+
+
+def _extract_primary_device_record(mapping: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(mapping, dict):
+        return None
+    for v in mapping.values():
+        if isinstance(v, dict) and v.get("primaryTrainingDevice"):
+            return v
+    for v in mapping.values():
+        if isinstance(v, dict):
+            return v
+    return None
+
+
+def _format_activity_summary(act: Dict[str, Any], splits_raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    dist_m = act.get("distance") or 0.0
+    dur_s = act.get("duration") or 0.0
+    pace_str = _format_pace(dur_s / (dist_m / 1000.0)) if dist_m and dist_m > 100 and dur_s else None
+    act_type_dto = act.get("activityType") or {}
+    act_id = act.get("activityId")
+
+    splits: List[Dict[str, Any]] = []
+    if isinstance(splits_raw, dict):
+        for idx, lap in enumerate(splits_raw.get("lapDTOs") or [], start=1):
+            l_dist = float(lap.get("distance") or 0.0)
+            l_dur = float(lap.get("duration") or 0.0)
+            l_pace = _format_pace(l_dur / (l_dist / 1000.0)) if l_dist >= 50 and l_dur > 0 else None
+            splits.append(
+                {
+                    "lap": idx,
+                    "distance_meters": round(l_dist, 1),
+                    "duration_seconds": int(round(l_dur)),
+                    "pace_display": l_pace,
+                    "avg_hr_bpm": int(round(lap["averageHR"])) if lap.get("averageHR") else None,
+                    "max_hr_bpm": int(round(lap["maxHR"])) if lap.get("maxHR") else None,
+                    "elevation_gain_m": int(round(lap["elevationGain"])) if lap.get("elevationGain") is not None else None,
+                }
+            )
+
+    return {
+        "id": act_id,
+        "garmin_url": f"https://connect.garmin.com/modern/activity/{act_id}" if act_id else None,
+        "name": act.get("activityName") or "Workout",
+        "type": act_type_dto.get("typeKey") or "other",
+        "start_time": act.get("startTimeLocal"),
+        "duration_seconds": int(round(dur_s)) if dur_s else 0,
+        "distance_meters": round(dist_m, 1) if dist_m else 0.0,
+        "avg_hr_bpm": int(round(act["averageHR"])) if act.get("averageHR") else None,
+        "max_hr_bpm": int(round(act["maxHR"])) if act.get("maxHR") else None,
+        "calories": int(round(act["calories"])) if act.get("calories") else None,
+        "pace_display": pace_str,
+        "elevation_gain_m": int(round(act["elevationGain"])) if act.get("elevationGain") is not None else None,
+        "elevation_loss_m": int(round(act["elevationLoss"])) if act.get("elevationLoss") is not None else None,
+        "avg_cadence": int(round(act["averageRunningCadenceInStepsPerMinute"]))
+        if act.get("averageRunningCadenceInStepsPerMinute")
+        else None,
+        "avg_power_watts": int(round(act["avgPower"])) if act.get("avgPower") else None,
+        "aerobic_te": round(float(act["aerobicTrainingEffect"]), 1)
+        if act.get("aerobicTrainingEffect") is not None
+        else None,
+        "anaerobic_te": round(float(act["anaerobicTrainingEffect"]), 1)
+        if act.get("anaerobicTrainingEffect") is not None
+        else None,
+        "training_effect_label": act.get("trainingEffectLabel"),
+        "activity_load": int(round(act["activityTrainingLoad"]))
+        if act.get("activityTrainingLoad") is not None
+        else None,
+        "splits": splits,
+    }
+
+
+def _summarize_strength_workout(
+    act: Dict[str, Any], sets_payload: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    dur_s = act.get("duration") or 0.0
+    raw_sets = (sets_payload or {}).get("exerciseSets") or []
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+
+    total_sets = 0
+    total_reps = 0
+    total_volume_kg = 0.0
+    set_details: List[Dict[str, Any]] = []
+
+    for item in raw_sets:
+        if item.get("setType") != "ACTIVE":
+            continue
+        total_sets += 1
+        reps = int(item.get("repetitionCount") or 0)
+        weight_grams = float(item.get("weight") or 0.0)
+        weight_kg = round(weight_grams / 1000.0, 1) if weight_grams > 0 else 0.0
+        vol = weight_kg * reps if weight_kg > 0 and reps > 0 else 0.0
+
+        total_reps += reps
+        total_volume_kg += vol
+
+        ex_list = item.get("exercises") or []
+        top_ex = ex_list[0] if ex_list else {}
+        label = _clean_exercise_name(top_ex.get("category"), top_ex.get("name"))
+
+        set_details.append(
+            {
+                "set_number": total_sets,
+                "exercise": label,
+                "reps": reps,
+                "weight_kg": weight_kg,
+                "duration_seconds": int(round(float(item.get("duration") or 0.0))),
+            }
+        )
+
+        if label not in grouped:
+            grouped[label] = {
+                "name": label,
+                "sets": 0,
+                "total_reps": 0,
+                "max_weight_kg": 0.0,
+                "volume_kg": 0.0,
+            }
+            order.append(label)
+
+        entry = grouped[label]
+        entry["sets"] += 1
+        entry["total_reps"] += reps
+        if weight_kg > entry["max_weight_kg"]:
+            entry["max_weight_kg"] = weight_kg
+        entry["volume_kg"] += vol
+
+    exercises = []
+    for label in order:
+        e = grouped[label]
+        exercises.append(
+            {
+                "name": e["name"],
+                "sets": e["sets"],
+                "total_reps": e["total_reps"],
+                "max_weight_kg": round(e["max_weight_kg"], 1),
+                "volume_kg": int(round(e["volume_kg"])),
+            }
+        )
+
+    # Build a crisp compact summary for the widget
+    highlights: List[str] = []
+    # Prefer named exercises with heaviest weights / most sets
+    for ex in sorted(
+        [e for e in exercises if e["name"] != "Unlabeled"],
+        key=lambda x: (x["max_weight_kg"] > 0, x["volume_kg"], x["sets"]),
+        reverse=True,
+    )[:2]:
+        if ex["max_weight_kg"] > 0:
+            w_txt = f"{int(ex['max_weight_kg']) if ex['max_weight_kg'].is_integer() else ex['max_weight_kg']}kg"
+            highlights.append(f"{ex['name']} {w_txt}")
+        else:
+            highlights.append(f"{ex['name']} {ex['total_reps']}r")
+
+    summary_parts = [f"{total_sets} sets"]
+    if total_volume_kg > 0:
+        summary_parts.append(f"{int(round(total_volume_kg)):,} kg")
+    summary_parts.extend(highlights)
+
+    act_id = act.get("activityId")
+    return {
+        "id": act_id,
+        "garmin_url": f"https://connect.garmin.com/modern/activity/{act_id}" if act_id else None,
+        "name": act.get("activityName") or "Strength",
+        "start_time": act.get("startTimeLocal"),
+        "duration_seconds": int(round(dur_s)) if dur_s else 0,
+        "avg_hr_bpm": int(round(act["averageHR"])) if act.get("averageHR") else None,
+        "max_hr_bpm": int(round(act["maxHR"])) if act.get("maxHR") else None,
+        "calories": int(round(act["calories"])) if act.get("calories") else None,
+        "total_sets": total_sets,
+        "total_reps": total_reps,
+        "total_volume_kg": int(round(total_volume_kg)),
+        "summary_line": " · ".join(summary_parts),
+        "exercises": exercises,
+        "set_details": set_details,
+    }
+
+
+def _current_week_start(today: date) -> date:
+    if WEEK_START_DAY == "monday":
+        return today - timedelta(days=today.weekday())
+    # Default: Sunday-based week (weekday(): Mon=0..Sat=5, Sun=6)
+    days_since_sunday = (today.weekday() + 1) % 7
+    return today - timedelta(days=days_since_sunday)
+
+
+def _fetch_live_dashboard() -> Dict[str, Any]:
+    client = _init_garmin_client()
+    now_dt = _now_local()
+    today = now_dt.date()
+    today_iso = today.isoformat()
+    start_14d = (today - timedelta(days=14)).isoformat()
+
+    stats = _safe_call("get_stats", client.get_stats, today_iso) or {}
+    training_status_raw = _safe_call("get_training_status", client.get_training_status, today_iso) or {}
+    readiness_list = _safe_call("get_training_readiness", client.get_training_readiness, today_iso)
+    activities = _safe_call("get_activities", client.get_activities, 0, 20) or []
+    lactate = _safe_call("get_lactate_threshold", client.get_lactate_threshold) or {}
+    endurance = _safe_call("get_endurance_score", client.get_endurance_score, start_14d, today_iso) or {}
+    hill_raw = _safe_call("get_hill_score", client.get_hill_score, start_14d, today_iso) or {}
+    race_pred_raw = _safe_call("get_race_predictions", client.get_race_predictions) or {}
+    fitness_age = _safe_call("get_fitnessage_data", client.get_fitnessage_data, today_iso) or {}
+    sleep_raw = _safe_call("get_sleep_data", client.get_sleep_data, today_iso) or {}
+    hrv_raw = _safe_call("get_hrv_data", client.get_hrv_data, today_iso) or {}
+    intensity_raw = _safe_call(
+        "get_weekly_intensity_minutes",
+        client.get_weekly_intensity_minutes,
+        (today - timedelta(days=7)).isoformat(),
+        today_iso,
+    )
+
+    # --- Readiness & Recovery ---
+    readiness_latest: Dict[str, Any] = {}
+    if isinstance(readiness_list, list) and readiness_list:
+        readiness_latest = readiness_list[0]
+    elif isinstance(readiness_list, dict):
+        readiness_latest = readiness_list
+
+    recovery_minutes = readiness_latest.get("recoveryTime")
+    recovery_hours = round(recovery_minutes / 60.0, 1) if isinstance(recovery_minutes, (int, float)) else None
+    readiness_score = readiness_latest.get("score")
+    readiness_level = readiness_latest.get("level") or "UNKNOWN"
+    readiness_state = (
+        "recovered"
+        if recovery_hours is not None and recovery_hours <= 0.5
+        else ("not_recovered" if recovery_hours is not None and recovery_hours >= 24 else "recovering")
+    )
+
+    # --- Sleep & Overnight HRV ---
+    daily_sleep = (sleep_raw.get("dailySleepDTO") or {}) if isinstance(sleep_raw, dict) else {}
+    sleep_scores = daily_sleep.get("sleepScores") or {}
+    overall_sleep = sleep_scores.get("overall") or {}
+    sleep_score = overall_sleep.get("value")
+    sleep_qualifier = overall_sleep.get("qualifierKey")
+    sleep_secs = daily_sleep.get("sleepTimeSeconds")
+    sleep_hours = round(sleep_secs / 3600.0, 1) if isinstance(sleep_secs, (int, float)) and sleep_secs > 0 else None
+
+    hrv_summary = (hrv_raw.get("hrvSummary") or {}) if isinstance(hrv_raw, dict) else {}
+    hrv_baseline = hrv_summary.get("baseline") or {}
+    recovery_details = {
+        "sleep_score": int(sleep_score) if isinstance(sleep_score, (int, float)) else None,
+        "sleep_duration_hours": sleep_hours,
+        "sleep_qualifier": sleep_qualifier,
+        "hrv_status": hrv_summary.get("status"),
+        "hrv_weekly_avg": hrv_summary.get("weeklyAvg"),
+        "hrv_last_night": hrv_summary.get("lastNightAvg"),
+        "hrv_baseline_low": hrv_baseline.get("balancedLow"),
+        "hrv_baseline_high": hrv_baseline.get("balancedUpper"),
+    }
+
+    # --- Training Status & Load Focus ---
+    most_recent_ts = training_status_raw.get("mostRecentTrainingStatus") or {}
+    latest_ts_map = most_recent_ts.get("latestTrainingStatusData") or {}
+    ts_rec = _extract_primary_device_record(latest_ts_map) or {}
+
+    most_recent_vo2 = training_status_raw.get("mostRecentVO2Max") or {}
+    vo2_generic = most_recent_vo2.get("generic") or most_recent_vo2.get("cycling") or {}
+    vo2_precise = vo2_generic.get("vo2MaxPreciseValue")
+    vo2_display = vo2_generic.get("vo2MaxValue") or (round(vo2_precise) if vo2_precise else None)
+
+    # Garmin fitnessTrend: 1=maintaining/flat, 2=improving/up, 3=declining/down
+    fitness_trend_code = ts_rec.get("fitnessTrend")
+    vo2_trend_map = {1: "flat", 2: "up", 3: "down"}
+    vo2_max_trend = vo2_trend_map.get(fitness_trend_code, "flat")
+
+    load_balance = training_status_raw.get("mostRecentTrainingLoadBalance") or {}
+    lb_map = load_balance.get("metricsTrainingLoadBalanceDTOMap") or {}
+    lb_rec = _extract_primary_device_record(lb_map) or {}
+
+    acute_dto = ts_rec.get("acuteTrainingLoadDTO") or {}
+    acute_load = acute_dto.get("dailyTrainingLoadAcute")
+    chronic_load = acute_dto.get("dailyTrainingLoadChronic")
+    load_ratio = acute_dto.get("dailyAcuteChronicWorkloadRatio")
+    acwr_status = acute_dto.get("acwrStatus") or "UNKNOWN"
+    opt_min = acute_dto.get("minTrainingLoadChronic")
+    opt_max = acute_dto.get("maxTrainingLoadChronic")
+
+    low_val = float(lb_rec.get("monthlyLoadAerobicLow") or 0.0)
+    low_min = float(lb_rec.get("monthlyLoadAerobicLowTargetMin") or 0.0)
+    low_max = float(lb_rec.get("monthlyLoadAerobicLowTargetMax") or 0.0)
+
+    high_val = float(lb_rec.get("monthlyLoadAerobicHigh") or 0.0)
+    high_min = float(lb_rec.get("monthlyLoadAerobicHighTargetMin") or 0.0)
+    high_max = float(lb_rec.get("monthlyLoadAerobicHighTargetMax") or 0.0)
+
+    ana_val = float(lb_rec.get("monthlyLoadAnaerobic") or 0.0)
+    ana_min = float(lb_rec.get("monthlyLoadAnaerobicTargetMin") or 0.0)
+    ana_max = float(lb_rec.get("monthlyLoadAnaerobicTargetMax") or 0.0)
+
+    # --- Lactate Threshold ---
+    lt_speed_hr = lactate.get("speed_and_heart_rate") or {}
+    lt_power = lactate.get("power") or {}
+    raw_speed = lt_speed_hr.get("speed")
+    lt_speed_mps: Optional[float] = None
+    if isinstance(raw_speed, (int, float)) and raw_speed > 0:
+        lt_speed_mps = raw_speed * 10.0 if raw_speed < 1.0 else float(raw_speed)
+    lt_pace_sec = (1000.0 / lt_speed_mps) if lt_speed_mps else None
+    lt_hr = lt_speed_hr.get("heartRate")
+    running_ftp = lt_power.get("functionalThresholdPower")
+
+    # --- Endurance & Hill Scores ---
+    endurance_score = None
+    endurance_class = None
+    if isinstance(endurance, dict):
+        endurance_score = endurance.get("overallScore") or (endurance.get("enduranceScoreDTO") or {}).get("overallScore")
+        class_id = endurance.get("classification") or (endurance.get("enduranceScoreDTO") or {}).get("classification")
+        class_map = {1: "Recreational", 2: "Intermediate", 3: "Trained", 4: "Well Trained", 5: "Expert", 6: "Superior", 7: "Elite"}
+        if isinstance(class_id, int):
+            endurance_class = class_map.get(class_id)
+        elif isinstance(class_id, str):
+            endurance_class = class_id.replace("_", " ").title()
+
+    hill_score = None
+    hill_strength_score = None
+    hill_endurance_score = None
+    if isinstance(hill_raw, dict):
+        hill_score = hill_raw.get("overallScore")
+        hill_strength_score = hill_raw.get("strengthScore")
+        hill_endurance_score = hill_raw.get("enduranceScore")
+        if hill_score is None:
+            daily_hill = hill_raw.get("hillScoreDTOList") or []
+            if daily_hill and isinstance(daily_hill, list):
+                hill_score = daily_hill[-1].get("overallScore")
+                hill_strength_score = daily_hill[-1].get("strengthScore")
+                hill_endurance_score = daily_hill[-1].get("enduranceScore")
+
+    # --- Race Predictions ---
+    race_predictions = None
+    if isinstance(race_pred_raw, dict):
+        rp_5k = _format_race_time(race_pred_raw.get("time5K"))
+        rp_10k = _format_race_time(race_pred_raw.get("time10K"))
+        rp_hm = _format_race_time(race_pred_raw.get("timeHalfMarathon"))
+        rp_m = _format_race_time(race_pred_raw.get("timeMarathon"))
+        if any([rp_5k, rp_10k, rp_hm, rp_m]):
+            race_predictions = {
+                "5k": rp_5k,
+                "10k": rp_10k,
+                "half_marathon": rp_hm,
+                "marathon": rp_m,
+            }
+
+    # --- Daily Sensors ---
+    body_battery_curr = (
+        stats.get("bodyBatteryMostRecentValue")
+        or stats.get("bodyBatteryHighestValue")
+    )
+    sensors = {
+        "body_battery": body_battery_curr,
+        "body_battery_high": stats.get("bodyBatteryHighestValue"),
+        "body_battery_low": stats.get("bodyBatteryLowestValue"),
+        "body_battery_charged": stats.get("bodyBatteryChargedValue"),
+        "body_battery_drained": stats.get("bodyBatteryDrainedValue"),
+        "resting_hr": stats.get("restingHeartRate"),
+        "rhr_7d_avg": stats.get("lastSevenDaysAvgRestingHeartRate"),
+        "min_hr": stats.get("minHeartRate"),
+        "max_hr": stats.get("maxHeartRate"),
+        "stress_avg": stats.get("averageStressLevel"),
+        "max_stress": stats.get("maxStressLevel"),
+        "steps": stats.get("totalSteps"),
+        "step_goal": stats.get("dailyStepGoal"),
+        "active_calories": int(round(stats["activeKilocalories"])) if stats.get("activeKilocalories") is not None else None,
+        "total_calories": int(round(stats["totalKilocalories"])) if stats.get("totalKilocalories") is not None else None,
+    }
+
+    # --- Weekly Intensity Minutes & Hybrid Split Counts ---
+    weekly_mod = 0
+    weekly_vig = 0
+    weekly_goal = stats.get("intensityMinutesGoal") or 150
+    if isinstance(intensity_raw, list) and intensity_raw:
+        latest_wk = intensity_raw[-1]
+        weekly_mod = int(latest_wk.get("moderateValue") or 0)
+        weekly_vig = int(latest_wk.get("vigorousValue") or 0)
+        weekly_goal = int(latest_wk.get("weeklyGoal") or weekly_goal)
+    else:
+        weekly_mod = int(stats.get("moderateIntensityMinutes") or 0)
+        weekly_vig = int(stats.get("vigorousIntensityMinutes") or 0)
+    weekly_total = weekly_mod + 2 * weekly_vig
+
+    week_start = _current_week_start(today)
+    runs_this_week = 0
+    strength_this_week = 0
+    other_this_week = 0
+
+    latest_act_payload = None
+    last_run_act: Optional[Dict[str, Any]] = None
+    last_strength_act: Optional[Dict[str, Any]] = None
+
+    if isinstance(activities, list):
+        if activities:
+            latest_act_payload = _format_activity_summary(activities[0])
+
+        for act in activities:
+            type_key = ((act.get("activityType") or {}).get("typeKey") or "").lower()
+            start_str = act.get("startTimeLocal") or ""
+            act_date: Optional[date] = None
+            if len(start_str) >= 10:
+                try:
+                    act_date = date.fromisoformat(start_str[:10])
+                except ValueError:
+                    act_date = None
+
+            is_run = "running" in type_key or type_key == "treadmill_running"
+            is_strength = type_key == "strength_training"
+
+            if is_run and last_run_act is None:
+                last_run_act = act
+            if is_strength and last_strength_act is None:
+                last_strength_act = act
+
+            if act_date is not None and act_date >= week_start:
+                if is_run:
+                    runs_this_week += 1
+                elif is_strength:
+                    strength_this_week += 1
+                else:
+                    other_this_week += 1
+
+    last_run_payload = None
+    if last_run_act is not None:
+        run_splits = (
+            _safe_call("get_activity_splits", client.get_activity_splits, last_run_act["activityId"])
+            if last_run_act.get("activityId")
+            else None
+        )
+        last_run_payload = _format_activity_summary(last_run_act, run_splits)
+        if latest_act_payload and latest_act_payload.get("id") == last_run_payload.get("id"):
+            latest_act_payload = last_run_payload
+
+    last_strength_payload = None
+    if last_strength_act is not None and last_strength_act.get("activityId"):
+        sets_raw = _safe_call(
+            "get_activity_exercise_sets",
+            client.get_activity_exercise_sets,
+            last_strength_act["activityId"],
+        )
+        last_strength_payload = _summarize_strength_workout(last_strength_act, sets_raw)
+
+    # Device name lookup if present
+    device_name = "Garmin Device"
+    recorded_devices = most_recent_ts.get("recordedDevices") or []
+    if recorded_devices and isinstance(recorded_devices, list):
+        device_name = recorded_devices[0].get("deviceName") or device_name
+
+    status_phrase = ts_rec.get("trainingStatusFeedbackPhrase")
+
+    return {
+        "synced_at": now_dt.isoformat(timespec="seconds"),
+        "date": today_iso,
+        "device_name": device_name,
+        "readiness": {
+            "score": readiness_score,
+            "level": readiness_level,
+            "recovery_hours": recovery_hours,
+            "state": readiness_state,
+            "feedback": readiness_latest.get("feedbackShort") or readiness_latest.get("feedbackLong"),
+            "recovery_factor_percent": readiness_latest.get("recoveryTimeFactorPercent"),
+            "recovery_factor_feedback": readiness_latest.get("recoveryTimeFactorFeedback"),
+            "sleep_factor_percent": readiness_latest.get("sleepScoreFactorPercent"),
+            "sleep_factor_feedback": readiness_latest.get("sleepScoreFactorFeedback"),
+            "sleep_history_factor_percent": readiness_latest.get("sleepHistoryFactorPercent"),
+            "sleep_history_factor_feedback": readiness_latest.get("sleepHistoryFactorFeedback"),
+            "hrv_factor_percent": readiness_latest.get("hrvFactorPercent"),
+            "hrv_factor_feedback": readiness_latest.get("hrvFactorFeedback"),
+            "stress_history_factor_percent": readiness_latest.get("stressHistoryFactorPercent"),
+            "stress_history_factor_feedback": readiness_latest.get("stressHistoryFactorFeedback"),
+            "acwr_factor_percent": readiness_latest.get("acwrFactorPercent"),
+            "acwr_factor_feedback": readiness_latest.get("acwrFactorFeedback"),
+        },
+        "recovery_details": recovery_details,
+        "training_status": {
+            "status": _clean_status_label(status_phrase),
+            "status_raw": status_phrase,
+            "acute_load": int(round(acute_load)) if acute_load is not None else None,
+            "chronic_load": int(round(chronic_load)) if chronic_load is not None else None,
+            "load_ratio": round(float(load_ratio), 2) if load_ratio is not None else None,
+            "acwr_status": acwr_status,
+            "optimal_min": int(round(opt_min)) if opt_min is not None else None,
+            "optimal_max": int(round(opt_max)) if opt_max is not None else None,
+        },
+        "load_focus": {
+            "feedback": lb_rec.get("trainingBalanceFeedbackPhrase") or "UNKNOWN",
+            "aerobic_low": {
+                "load": int(round(low_val)),
+                "min": int(round(low_min)),
+                "max": int(round(low_max)),
+                "status": _band_status(low_val, low_min, low_max) if low_max > 0 else "unknown",
+            },
+            "aerobic_high": {
+                "load": int(round(high_val)),
+                "min": int(round(high_min)),
+                "max": int(round(high_max)),
+                "status": _band_status(high_val, high_min, high_max) if high_max > 0 else "unknown",
+            },
+            "anaerobic": {
+                "load": int(round(ana_val)),
+                "min": int(round(ana_min)),
+                "max": int(round(ana_max)),
+                "status": _band_status(ana_val, ana_min, ana_max) if ana_max > 0 else "unknown",
+            },
+        },
+        "fitness": {
+            "vo2_max": round(float(vo2_precise), 1) if vo2_precise is not None else vo2_display,
+            "vo2_max_display": int(round(float(vo2_display))) if vo2_display is not None else None,
+            "vo2_max_trend": vo2_max_trend,
+            "lt_pace_sec_per_km": int(round(lt_pace_sec)) if lt_pace_sec else None,
+            "lt_pace_display": _format_pace(lt_pace_sec),
+            "lt_hr_bpm": int(round(lt_hr)) if lt_hr else None,
+            "running_ftp_watts": int(round(running_ftp)) if running_ftp else None,
+            "power_to_weight": round(float(lt_power["powerToWeight"]), 2)
+            if isinstance(lt_power, dict) and lt_power.get("powerToWeight")
+            else None,
+            "endurance_score": int(round(endurance_score)) if endurance_score else None,
+            "endurance_classification": endurance_class,
+            "hill_score": int(round(hill_score)) if isinstance(hill_score, (int, float)) else None,
+            "hill_strength_score": int(round(hill_strength_score)) if isinstance(hill_strength_score, (int, float)) else None,
+            "hill_endurance_score": int(round(hill_endurance_score)) if isinstance(hill_endurance_score, (int, float)) else None,
+            "fitness_age": round(float(fitness_age["fitnessAge"]), 1)
+            if isinstance(fitness_age, dict) and fitness_age.get("fitnessAge")
+            else None,
+            "chronological_age": int(round(float(fitness_age["chronologicalAge"])))
+            if isinstance(fitness_age, dict) and fitness_age.get("chronologicalAge")
+            else None,
+            "achievable_fitness_age": round(float(fitness_age["achievableFitnessAge"]), 1)
+            if isinstance(fitness_age, dict) and fitness_age.get("achievableFitnessAge")
+            else None,
+            "race_predictions": race_predictions,
+        },
+        "sensors": sensors,
+        "weekly": {
+            "week_start": week_start.isoformat(),
+            "intensity_minutes": weekly_total,
+            "intensity_goal": weekly_goal,
+            "moderate_minutes": weekly_mod,
+            "vigorous_minutes": weekly_vig,
+            "runs_count": runs_this_week,
+            "strength_count": strength_this_week,
+            "other_count": other_this_week,
+        },
+        "latest_activity": latest_act_payload,
+        "last_run": last_run_payload,
+        "last_strength": last_strength_payload,
+    }
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    _load_disk_cache()
+
+
+@app.get("/health")
+def health() -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "cached": _cached_payload is not None,
+        "cache_age_seconds": int(time.time() - _cached_at) if _cached_at else None,
+    }
+
+
+@app.get("/api/dashboard")
+def get_dashboard(
+    force: bool = Query(default=False, description="Force live fetch from Garmin Connect"),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
+
+    global _cached_payload, _cached_at
+    now = time.time()
+
+    with _cache_lock:
+        age = now - _cached_at
+        if _cached_payload is not None:
+            if not force and age < CACHE_TTL_SECONDS:
+                return {**_cached_payload, "from_cache": True, "cache_age_seconds": int(age)}
+            if force and age < FORCE_MIN_INTERVAL_SECONDS:
+                return {**_cached_payload, "from_cache": True, "cache_age_seconds": int(age)}
+
+        try:
+            payload = _fetch_live_dashboard()
+        except Exception as exc:
+            logger.exception("Live Garmin fetch failed; retrying fresh login")
+            try:
+                _init_garmin_client(force_relogin=True)
+                payload = _fetch_live_dashboard()
+            except Exception as retry_exc:
+                if _cached_payload is not None:
+                    return {
+                        **_cached_payload,
+                        "from_cache": True,
+                        "stale": True,
+                        "error": str(retry_exc),
+                    }
+                raise HTTPException(status_code=502, detail=f"Garmin sync failed: {retry_exc}") from exc
+
+        _cached_payload = payload
+        _cached_at = time.time()
+        _save_disk_cache(payload, _cached_at)
+        return {**payload, "from_cache": False, "cache_age_seconds": 0}
+
+
+@app.get("/", response_class=HTMLResponse)
+def web_preview() -> str:
+    return """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Garmin Live Dashboard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0B101B; color: #F1F5F9; margin: 0; padding: 20px; }
+    .card { max-width: 520px; margin: auto; background: #141C2E; border-radius: 20px; padding: 20px; border: 1px solid #24314D; }
+    pre { white-space: pre-wrap; font-size: 12px; color: #94A3B8; background: #0B101B; padding: 12px; border-radius: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Garmin Live Dashboard API</h2>
+    <p>Protected endpoint: <code>GET /api/dashboard</code> (requires <code>X-API-Key</code>).</p>
+  </div>
+</body>
+</html>"""

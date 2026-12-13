@@ -1,0 +1,457 @@
+package com.garmin.pixeldashboard.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.garmin.pixeldashboard.data.DashboardSnapshot
+import com.garmin.pixeldashboard.data.LoadBand
+import com.garmin.pixeldashboard.widget.DeepLinks
+import com.garmin.pixeldashboard.widget.WidgetPalette
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MetricDetailSheet(
+    section: String,
+    snapshot: DashboardSnapshot,
+    weeklyRunsGoal: Int,
+    weeklyStrengthGoal: Int,
+    onDismiss: () -> Unit,
+    onOpenGarminUrl: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = WidgetPalette.BgCard,
+        contentColor = WidgetPalette.TextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (section) {
+                DeepLinks.SECTION_READINESS -> ReadinessDetailContent(snapshot)
+                DeepLinks.SECTION_VO2MAX -> Vo2MaxDetailContent(snapshot)
+                DeepLinks.SECTION_SENSORS -> SensorsDetailContent(snapshot)
+                DeepLinks.SECTION_LOAD -> LoadDetailContent(snapshot, weeklyRunsGoal, weeklyStrengthGoal)
+                DeepLinks.SECTION_RUN -> RunDetailContent(snapshot, onOpenGarminUrl)
+                DeepLinks.SECTION_STRENGTH -> StrengthDetailContent(snapshot, onOpenGarminUrl)
+                else -> ReadinessDetailContent(snapshot)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadinessDetailContent(snapshot: DashboardSnapshot) {
+    val r = snapshot.readiness
+    val rec = snapshot.recoveryDetails
+    val accent = WidgetPalette.readinessColor(r.score)
+
+    SheetHeader("Readiness & Recovery", "${r.score ?: "--"} / 100 · ${r.level}", accent)
+
+    val advice = when {
+        r.recoveryHours != null && r.recoveryHours >= 36 ->
+            "High accumulated fatigue (${r.recoveryHours}h recovery left). Prioritize sleep, light movement, or upper-body work instead of intense legs."
+        r.recoveryHours != null && r.recoveryHours >= 12 ->
+            "Still recovering (${r.recoveryHours}h left). Easy Zone 2 or moderate strength fits well today."
+        else ->
+            "Well recovered and ready for a quality workout."
+    }
+    InfoCallout(
+        title = r.feedback?.replace("_", " ") ?: "Recovery Guidance",
+        body = advice,
+        accent = accent
+    )
+
+    SectionSubhead("CONTRIBUTING FACTORS")
+    FactorRow("Recovery Time", r.recoveryFactorPercent, r.recoveryFactorFeedback)
+    FactorRow("Training Load (ACWR)", r.acwrFactorPercent, r.acwrFactorFeedback)
+    FactorRow("Sleep Score", r.sleepFactorPercent, r.sleepFactorFeedback)
+    FactorRow("Sleep History", r.sleepHistoryFactorPercent, r.sleepHistoryFactorFeedback)
+    FactorRow("HRV Status", r.hrvFactorPercent, r.hrvFactorFeedback)
+    FactorRow("Stress History", r.stressHistoryFactorPercent, r.stressHistoryFactorFeedback)
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("OVERNIGHT SLEEP & HRV")
+    KeyValueRow("Sleep Score", rec.sleepScore?.toString() ?: "No overnight data")
+    KeyValueRow("Sleep Duration", rec.sleepDurationHours?.let { "${it} hrs (${rec.sleepQualifier ?: "--"})" } ?: "--")
+    KeyValueRow("HRV Status", rec.hrvStatus ?: "No overnight data")
+    KeyValueRow(
+        "HRV Night / 7d Avg",
+        if (rec.hrvLastNight != null || rec.hrvWeeklyAvg != null)
+            "${rec.hrvLastNight ?: "--"} ms / ${rec.hrvWeeklyAvg ?: "--"} ms"
+        else "--"
+    )
+    if (rec.hrvBaselineLow != null && rec.hrvBaselineHigh != null) {
+        KeyValueRow("HRV Balanced Range", "${rec.hrvBaselineLow}–${rec.hrvBaselineHigh} ms")
+    }
+}
+
+@Composable
+private fun Vo2MaxDetailContent(snapshot: DashboardSnapshot) {
+    val f = snapshot.fitness
+    val trendLabel = when (f.vo2MaxTrend.lowercase()) {
+        "up" -> "Improving ↑"
+        "down" -> "Declining ↓"
+        else -> "Steady →"
+    }
+    SheetHeader("VO2 Max & Fitness Profile", "${f.vo2Max ?: "--"} · $trendLabel", WidgetPalette.Violet)
+
+    SectionSubhead("LACTATE THRESHOLD & POWER")
+    KeyValueRow("LT Pace", f.ltPaceDisplay ?: "--")
+    KeyValueRow("LT Heart Rate", f.ltHrBpm?.let { "$it bpm" } ?: "--")
+    KeyValueRow("Running FTP", f.runningFtpWatts?.let { "$it W" } ?: "--")
+    KeyValueRow("Power-to-Weight", f.powerToWeight?.let { "$it W/kg" } ?: "--")
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("LONGEVITY & SCORES")
+    KeyValueRow(
+        "Fitness Age",
+        f.fitnessAge?.let { age ->
+            val chrono = f.chronologicalAge?.let { " (actual $it)" } ?: ""
+            "$age yrs$chrono"
+        } ?: "--"
+    )
+    f.achievableFitnessAge?.let {
+        KeyValueRow("Achievable Fitness Age", "$it yrs")
+    }
+    KeyValueRow(
+        "Endurance Score",
+        f.enduranceScore?.let { "$it (${f.enduranceClassification ?: "--"})" } ?: "--"
+    )
+    KeyValueRow(
+        "Hill Score",
+        f.hillScore?.let {
+            val detail = if (f.hillStrengthScore != null || f.hillEnduranceScore != null)
+                " (Str ${f.hillStrengthScore ?: "--"} · End ${f.hillEnduranceScore ?: "--"})"
+            else ""
+            "$it$detail"
+        } ?: "--"
+    )
+
+    f.racePredictions?.let { rp ->
+        HorizontalDivider(color = WidgetPalette.TrackBg)
+        SectionSubhead("GARMIN RACE PREDICTIONS")
+        KeyValueRow("5K", rp.time5k ?: "--")
+        KeyValueRow("10K", rp.time10k ?: "--")
+        KeyValueRow("Half Marathon", rp.timeHalfMarathon ?: "--")
+        KeyValueRow("Marathon", rp.timeMarathon ?: "--")
+    }
+}
+
+@Composable
+private fun SensorsDetailContent(snapshot: DashboardSnapshot) {
+    val s = snapshot.sensors
+    SheetHeader("Daily Sensors & Health", "Body Battery ${s.bodyBattery ?: "--"}", WidgetPalette.Cyan)
+
+    SectionSubhead("BODY BATTERY")
+    KeyValueRow("Current / High / Low", "${s.bodyBattery ?: "--"} / ${s.bodyBatteryHigh ?: "--"} / ${s.bodyBatteryLow ?: "--"}")
+    KeyValueRow("Charged / Drained Today", "+${s.bodyBatteryCharged ?: "--"} / -${s.bodyBatteryDrained ?: "--"}")
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("HEART RATE & STRESS")
+    KeyValueRow("Resting HR (Today / 7d Avg)", "${s.restingHr ?: "--"} bpm / ${s.rhr7dAvg ?: "--"} bpm")
+    KeyValueRow("Daily HR Range (Min / Max)", "${s.minHr ?: "--"} – ${s.maxHr ?: "--"} bpm")
+    KeyValueRow("Stress (Avg / Peak)", "${s.stressAvg ?: "--"} / ${s.maxStress ?: "--"}")
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("MOVEMENT & ENERGY")
+    val steps = s.steps ?: 0
+    val goal = s.stepGoal ?: 10000
+    KeyValueRow("Steps", "${String.format("%,d", steps)} / ${String.format("%,d", goal)}")
+    if (goal > 0) {
+        LinearProgressIndicator(
+            progress = { (steps.toFloat() / goal.toFloat()).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+            color = WidgetPalette.Cyan,
+            trackColor = WidgetPalette.TrackBg
+        )
+    }
+    KeyValueRow("Active Calories", s.activeCalories?.let { "${String.format("%,d", it)} kcal" } ?: "--")
+    KeyValueRow("Total Calories", s.totalCalories?.let { "${String.format("%,d", it)} kcal" } ?: "--")
+}
+
+@Composable
+private fun LoadDetailContent(
+    snapshot: DashboardSnapshot,
+    weeklyRunsGoal: Int,
+    weeklyStrengthGoal: Int
+) {
+    val ts = snapshot.trainingStatus
+    val lf = snapshot.loadFocus
+    val wk = snapshot.weekly
+
+    SheetHeader(
+        "Training Status & Load",
+        "${ts.status} · ACWR ${ts.loadRatio ?: "--"} (${ts.acwrStatus})",
+        WidgetPalette.statusColor(ts.status)
+    )
+
+    val loadHint = when (lf.feedback.uppercase()) {
+        "BALANCED" -> "All three intensity bands are inside Garmin's target window — keep mixing easy aerobic, steady tempo, and strength."
+        "AEROBIC_HIGH_SHORTAGE" -> "Short on High Aerobic load — one 20–30 min Zone 3–4 tempo or threshold run will rebalance it."
+        "AEROBIC_LOW_SHORTAGE" -> "Short on Low Aerobic load — add an easy Zone 2 run or brisk aerobic walk."
+        "ANAEROBIC_SHORTAGE" -> "Short on Anaerobic load — add short hill sprints, strides, or intervals."
+        else -> "Keep steady consistency to maintain an optimal Acute-to-Chronic load ratio (0.8–1.5)."
+    }
+    InfoCallout(title = "Load Focus: ${lf.feedback.replace("_", " ")}", body = loadHint, accent = WidgetPalette.Emerald)
+
+    SectionSubhead("ACUTE vs CHRONIC LOAD")
+    KeyValueRow("Acute Load (7d)", ts.acuteLoad?.toString() ?: "--")
+    KeyValueRow("Chronic Load (28d)", ts.chronicLoad?.toString() ?: "--")
+    KeyValueRow("Optimal Chronic Window", "${ts.optimalMin ?: "--"} – ${ts.optimalMax ?: "--"}")
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("4-WEEK LOAD FOCUS BANDS")
+    DetailBandBlock("Low Aerobic", lf.aerobicLow)
+    DetailBandBlock("High Aerobic", lf.aerobicHigh)
+    DetailBandBlock("Anaerobic", lf.anaerobic)
+
+    HorizontalDivider(color = WidgetPalette.TrackBg)
+    SectionSubhead("THIS WEEK PROGRESS")
+    KeyValueRow("Week Starting", wk.weekStart.ifBlank { "--" })
+    KeyValueRow("Runs / Strength", "${wk.runsCount} / $weeklyRunsGoal runs · ${wk.strengthCount} / $weeklyStrengthGoal strength")
+    KeyValueRow("Intensity Minutes", "${wk.intensityMinutes} / ${wk.intensityGoal} min (${wk.moderateMinutes} mod + 2×${wk.vigorousMinutes} vig)")
+}
+
+@Composable
+private fun RunDetailContent(
+    snapshot: DashboardSnapshot,
+    onOpenGarminUrl: (String) -> Unit
+) {
+    val run = snapshot.lastRun ?: snapshot.latestActivity
+    if (run == null) {
+        SheetHeader("Latest Run", "No recent run found", WidgetPalette.Cyan)
+        return
+    }
+
+    SheetHeader("Latest Run · ${run.shortDate()}", run.summaryLine(), WidgetPalette.Cyan)
+
+    run.resolvedGarminUrl()?.let { url ->
+        OpenGarminButton(label = "Open Run in Garmin Connect", onClick = { onOpenGarminUrl(url) })
+    }
+
+    SectionSubhead("PERFORMANCE & TRAINING EFFECT")
+    KeyValueRow("Training Effect", run.aerobicTe?.let { "Aero $it · Anaero ${run.anaerobicTe ?: 0.0} (${run.trainingEffectLabel ?: "--"})" } ?: "--")
+    KeyValueRow("Exercise Load", run.activityLoad?.toString() ?: "--")
+    KeyValueRow("Heart Rate (Avg / Max)", "${run.avgHrBpm ?: "--"} / ${run.maxHrBpm ?: "--"} bpm")
+    KeyValueRow("Elevation (Gain / Loss)", "+${run.elevationGainM ?: "--"} m / -${run.elevationLossM ?: "--"} m")
+    KeyValueRow("Cadence / Power", "${run.avgCadence ?: "--"} spm · ${run.avgPowerWatts ?: "--"} W")
+    KeyValueRow("Calories", run.calories?.let { "$it kcal" } ?: "--")
+
+    if (run.splits.isNotEmpty()) {
+        HorizontalDivider(color = WidgetPalette.TrackBg)
+        SectionSubhead("KILOMETER SPLITS")
+        run.splits.forEach { split ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WidgetPalette.BgTile)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val distLabel = if (split.distanceMeters >= 950.0) "KM ${split.lap}" else "${split.distanceMeters.toInt()}m"
+                Text(distLabel, color = WidgetPalette.Cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(split.paceDisplay ?: "--", color = WidgetPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("${split.avgHrBpm ?: "--"} bpm", color = WidgetPalette.TextSecondary, fontSize = 12.sp)
+                Text("+${split.elevationGainM ?: 0}m", color = WidgetPalette.TextMuted, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StrengthDetailContent(
+    snapshot: DashboardSnapshot,
+    onOpenGarminUrl: (String) -> Unit
+) {
+    val lift = snapshot.lastStrength
+    if (lift == null) {
+        SheetHeader("Last Strength Session", "No recent strength workout found", WidgetPalette.Amber)
+        return
+    }
+
+    SheetHeader(
+        "Last Strength · ${lift.shortDate()}",
+        "${lift.totalSets} sets · ${lift.totalReps} reps · ${String.format("%,d", lift.totalVolumeKg)} kg",
+        WidgetPalette.Amber
+    )
+
+    lift.resolvedGarminUrl()?.let { url ->
+        OpenGarminButton(label = "Open Strength in Garmin Connect", onClick = { onOpenGarminUrl(url) })
+    }
+
+    SectionSubhead("SESSION SUMMARY")
+    KeyValueRow("Duration", "${lift.durationMinutes()} min")
+    KeyValueRow("Heart Rate (Avg / Max)", "${lift.avgHrBpm ?: "--"} / ${lift.maxHrBpm ?: "--"} bpm")
+    KeyValueRow("Calories", lift.calories?.let { "$it kcal" } ?: "--")
+
+    if (lift.exercises.isNotEmpty()) {
+        HorizontalDivider(color = WidgetPalette.TrackBg)
+        SectionSubhead("EXERCISES BY GROUP")
+        lift.exercises.forEach { ex ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WidgetPalette.BgTile)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(ex.name, color = WidgetPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("${ex.sets} sets · ${ex.totalReps}r · max ${ex.weightDisplay()}", color = WidgetPalette.TextSecondary, fontSize = 12.sp)
+            }
+        }
+    }
+
+    if (lift.setDetails.isNotEmpty()) {
+        HorizontalDivider(color = WidgetPalette.TrackBg)
+        SectionSubhead("SET-BY-SET LOG (${lift.setDetails.size} SETS)")
+        lift.setDetails.forEach { s ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("#${s.setNumber}  ${s.exercise}", color = WidgetPalette.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text("${s.reps}r · ${s.weightDisplay()} · ${s.durationSeconds}s", color = WidgetPalette.TextSecondary, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetHeader(title: String, subtitle: String, accent: Color) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, color = WidgetPalette.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(subtitle, color = accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SectionSubhead(text: String) {
+    Text(text, color = WidgetPalette.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+private fun InfoCallout(title: String, body: String, accent: Color) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(WidgetPalette.BgTile)
+            .padding(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(body, color = WidgetPalette.TextSecondary, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun KeyValueRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = WidgetPalette.TextSecondary, fontSize = 13.sp)
+        Text(value, color = WidgetPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun FactorRow(label: String, percent: Int?, feedback: String?) {
+    val pct = percent ?: 0
+    val barColor = when ((feedback ?: "").uppercase()) {
+        "GOOD", "VERY_GOOD" -> WidgetPalette.Emerald
+        "MODERATE" -> WidgetPalette.Amber
+        "POOR", "LOW" -> WidgetPalette.Coral
+        else -> WidgetPalette.TextMuted
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = WidgetPalette.TextPrimary, fontSize = 12.sp)
+            Text(
+                if (feedback == null || feedback == "NONE") "Not scored" else "$pct% · $feedback",
+                color = barColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        LinearProgressIndicator(
+            progress = { (pct / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            color = barColor,
+            trackColor = WidgetPalette.TrackBg
+        )
+    }
+}
+
+@Composable
+private fun DetailBandBlock(label: String, band: LoadBand) {
+    val color = WidgetPalette.bandColor(band.status)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = WidgetPalette.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("${band.load} (target ${band.min}–${band.max} · ${band.status})", color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        LinearProgressIndicator(
+            progress = { band.progressFraction() },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
+            color = color,
+            trackColor = WidgetPalette.TrackBg
+        )
+    }
+}
+
+@Composable
+private fun OpenGarminButton(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = WidgetPalette.Cyan, contentColor = WidgetPalette.BgCard)
+    ) {
+        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, fontWeight = FontWeight.Bold)
+    }
+}

@@ -1,0 +1,31 @@
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.dashboard_cache.json
+
+# Garmin tokens & personal credentials (NEVER commit!)
+.garminconnect/
+.garminconnect_base64
+*garmin_tokens*
+*oauth*_token.json
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/*.iml
+android/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

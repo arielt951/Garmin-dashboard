@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Garmin Live</string>
+    <string name="widget_full_name">Garmin Training Dashboard</string>
+    <string name="widget_full_description">Live Garmin readiness, training status, ACWR, load focus, VO2 max, sensors, and latest workout.</string>
+    <string name="widget_compact_name">Garmin Lock &amp; Compact Strip</string>
+    <string name="widget_compact_description">Compact live Garmin readiness, recovery, body battery, and status strip for Lock Screen and Home Screen.</string>
+</resources>
