@@ -88,6 +88,12 @@ object WidgetPalette {
         else -> Cyan
     }
 
+    fun verdictColor(verdict: String): Color = when (verdict.lowercase()) {
+        "go" -> Emerald
+        "easy", "light" -> Amber
+        else -> Coral
+    }
+
     fun cp(color: Color): ColorProvider = ColorProvider(color)
 }
 

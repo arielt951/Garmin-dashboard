@@ -13,7 +13,8 @@ flowchart LR
 ```
 
 ### What’s Shown on Your Widgets
-- **Garmin Lock & Compact Strip** (`home_screen|keyguard`): Readiness score, Recovery hours, VO2 Max (with `↑/→/↓` trend), Body Battery, Resting HR, Weekly Run/Strength split, Training Status pill, and tap-to-refresh.
+- **Top AI Coach Summary (2 Sentences):** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary right at the top of both the app and widgets (powered by a built-in sports-science coach engine, with optional `GEMINI_API_KEY` LLM phrasing).
+- **Garmin Lock & Compact Strip** (`home_screen|keyguard`): Readiness score, Recovery hours, VO2 Max (with `↑/→/↓` trend), Body Battery, Resting HR, Weekly Run/Strength split, AI Coach verdict strip, and tap-to-refresh.
 - **Garmin Training Dashboard** (`home_screen|keyguard`, resizable `4×2` → `4×4`):
   - Training Status, ACWR ratio & Acute Load vs. Optimal window
   - Weekly Hybrid Split (`Runs X/2 · Strength Y/3`, configurable) + Intensity Minutes progress bar

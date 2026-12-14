@@ -313,6 +313,63 @@ fun DashboardScreen(
             }
         }
 
+        // Top AI Coach Summary Card (2 sentences: Running & Strength readiness)
+        snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
+            Card(
+                modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_READINESS) },
+                colors = CardDefaults.cardColors(containerColor = WidgetPalette.BgTile),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "AI COACH SUMMARY",
+                            color = WidgetPalette.Cyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WidgetPalette.BgCard)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = ai.runBadgeLabel(),
+                                color = WidgetPalette.verdictColor(ai.runStatus),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WidgetPalette.BgCard)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = ai.strengthBadgeLabel(),
+                                color = WidgetPalette.verdictColor(ai.strengthStatus),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Text(
+                        text = ai.summary,
+                        color = WidgetPalette.TextPrimary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+        }
+
         // Training Status + Acute vs Optimal Load Gauge
         Card(
             modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_LOAD) },

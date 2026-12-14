@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+import requests
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,6 +26,8 @@ logger = logging.getLogger("garmin-dashboard")
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min default
 FORCE_MIN_INTERVAL_SECONDS = int(os.getenv("FORCE_MIN_INTERVAL_SECONDS", "60"))
 API_KEY = os.getenv("DASHBOARD_API_KEY", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 DISPLAY_TZ = os.getenv("DISPLAY_TZ", "").strip()
 WEEK_START_DAY = os.getenv("WEEK_START_DAY", "sunday").strip().lower()  # sunday or monday
 GARMIN_TOKENS_DIR = os.getenv("GARMIN_TOKENS_DIR", str(Path.home() / ".garminconnect"))
@@ -633,7 +637,7 @@ def _fetch_live_dashboard() -> Dict[str, Any]:
 
     status_phrase = ts_rec.get("trainingStatusFeedbackPhrase")
 
-    return {
+    payload = {
         "synced_at": now_dt.isoformat(timespec="seconds"),
         "date": today_iso,
         "device_name": device_name,
@@ -729,6 +733,180 @@ def _fetch_live_dashboard() -> Dict[str, Any]:
         "latest_activity": latest_act_payload,
         "last_run": last_run_payload,
         "last_strength": last_strength_payload,
+    }
+    payload["ai_summary"] = _build_ai_summary(payload, now_dt)
+    return payload
+
+
+def _hours_since_local_str(ts_str: Optional[str], now_dt: datetime) -> Optional[float]:
+    if not ts_str or len(ts_str) < 16:
+        return None
+    try:
+        parsed = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
+        naive_now = now_dt.replace(tzinfo=None)
+        delta_h = (naive_now - parsed).total_seconds() / 3600.0
+        return round(max(0.0, delta_h), 1)
+    except Exception:
+        return None
+
+
+def _trim_to_two_sentences(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    return " ".join(parts[:2]).strip()
+
+
+def _try_gemini_summary(metrics_brief: Dict[str, Any]) -> Optional[str]:
+    if not GEMINI_API_KEY:
+        return None
+    prompt = (
+        "You are a concise sports coach reading live Garmin metrics. "
+        "Answer two questions in EXACTLY 2 short sentences (max 36 words total): "
+        "Sentence 1: Am I ready for running today (and what intensity)? "
+        "Sentence 2: Am I ready for strength training today (and what focus)? "
+        "No markdown, no bullets, reference key numbers briefly.\n"
+        f"Metrics: {json.dumps(metrics_brief)}"
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    try:
+        resp = requests.post(
+            url,
+            params={"key": GEMINI_API_KEY},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.3, "maxOutputTokens": 120},
+            },
+            timeout=6,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+            if text and len(text.strip()) > 10:
+                return _trim_to_two_sentences(text)
+    except Exception as exc:
+        logger.warning("Gemini summary fallback triggered: %s", exc)
+    return None
+
+
+def _build_ai_summary(payload: Dict[str, Any], now_dt: datetime) -> Dict[str, Any]:
+    r = payload.get("readiness") or {}
+    ts = payload.get("training_status") or {}
+    lf = payload.get("load_focus") or {}
+    s = payload.get("sensors") or {}
+    rec = payload.get("recovery_details") or {}
+    last_run = payload.get("last_run") or {}
+    last_str = payload.get("last_strength") or {}
+
+    rdy = r.get("score")
+    recov_h = r.get("recovery_hours")
+    acwr = ts.get("load_ratio")
+    acwr_status = (ts.get("acwr_status") or "UNKNOWN").upper()
+    lf_fb = (lf.get("feedback") or "").upper()
+    bb = s.get("body_battery")
+    hrv_status = rec.get("hrv_status")
+
+    h_run = _hours_since_local_str(last_run.get("start_time"), now_dt)
+    h_str = _hours_since_local_str(last_str.get("start_time"), now_dt)
+    run_te = last_run.get("aerobic_te") or 0.0
+
+    # --- Running readiness verdict ---
+    if (
+        (recov_h is not None and recov_h >= 34)
+        or (rdy is not None and rdy < 22)
+        or acwr_status == "VERY_HIGH"
+        or (h_run is not None and h_run < 16 and run_te >= 3.5)
+    ):
+        run_status = "rest"
+        reason_bits = []
+        if recov_h is not None:
+            reason_bits.append(f"{int(round(recov_h))}h recovery left")
+        if acwr is not None and acwr_status in ("HIGH", "VERY_HIGH"):
+            reason_bits.append(f"ACWR {acwr} high")
+        elif rdy is not None and rdy < 25:
+            reason_bits.append(f"readiness {rdy}")
+        reason = " & ".join(reason_bits) or "high fatigue"
+        run_sentence = f"Running: Rest legs today ({reason}) — skip hard miles."
+    elif (
+        (recov_h is not None and recov_h >= 14)
+        or (rdy is not None and rdy < 55)
+        or acwr_status == "HIGH"
+        or (bb is not None and bb < 35)
+    ):
+        run_status = "easy"
+        reason_bits = []
+        if acwr is not None and acwr_status == "HIGH":
+            reason_bits.append(f"ACWR {acwr} high")
+        if recov_h is not None and recov_h >= 14:
+            reason_bits.append(f"{int(round(recov_h))}h recovery left")
+        elif bb is not None and bb < 40:
+            reason_bits.append(f"BB {bb}")
+        reason = ", ".join(reason_bits) or f"readiness {rdy}"
+        run_sentence = f"Running: Easy Zone 2 only ({reason}) — save intensity for later."
+    else:
+        run_status = "go"
+        if lf_fb == "AEROBIC_HIGH_SHORTAGE":
+            run_sentence = f"Running: Ready for a tempo/Z3-4 run (readiness {rdy or '--'}, High Aerobic below target)."
+        elif lf_fb == "AEROBIC_LOW_SHORTAGE":
+            run_sentence = f"Running: Ready for a steady Z2 base run (readiness {rdy or '--'}, ACWR {acwr or '--'})."
+        else:
+            run_sentence = f"Running: Green light to run (readiness {rdy or '--'}, ACWR {acwr or '--'} optimal)."
+
+    # --- Strength readiness verdict ---
+    if (
+        (h_str is not None and h_str < 20)
+        or (rdy is not None and rdy < 15 and recov_h is not None and recov_h >= 44)
+        or (bb is not None and bb < 20)
+    ):
+        strength_status = "rest"
+        if h_str is not None and h_str < 20:
+            strength_sentence = f"Strength: Rest today — only {int(round(h_str))}h since your last lift."
+        else:
+            strength_sentence = f"Strength: Take a rest or mobility day (BB {bb or '--'}, {int(round(recov_h or 0))}h recovery)."
+    elif (
+        (recov_h is not None and recov_h >= 24)
+        or (h_str is not None and h_str < 36)
+        or acwr_status in ("HIGH", "VERY_HIGH")
+        or (rdy is not None and rdy < 45)
+    ):
+        strength_status = "light"
+        if h_run is not None and h_run < 30 and run_te >= 3.5:
+            strength_sentence = f"Strength: Upper body or light core is fine ({int(round(h_str or 48))}h since last lift), go easy on legs."
+        elif h_str is not None and h_str < 36:
+            strength_sentence = f"Strength: Light/moderate session only ({int(round(h_str))}h since last lift, BB {bb or '--'})."
+        else:
+            strength_sentence = f"Strength: Moderate upper/full-body ok ({int(round(recov_h or 0))}h recov), avoid max-effort failure."
+    else:
+        strength_status = "go"
+        hrs_note = f"{int(round(h_str))}h since last lift" if h_str is not None else "well rested"
+        strength_sentence = f"Strength: Green light for a full session ({hrs_note}, BB {bb or '--'})."
+
+    metrics_brief = {
+        "readiness_score": rdy,
+        "recovery_hours": recov_h,
+        "acwr": acwr,
+        "acwr_status": acwr_status,
+        "load_focus": lf_fb,
+        "body_battery": bb,
+        "hrv_status": hrv_status,
+        "hours_since_run": h_run,
+        "last_run_aerobic_te": run_te,
+        "hours_since_strength": h_str,
+        "run_verdict": run_status,
+        "strength_verdict": strength_status,
+    }
+    gemini_text = _try_gemini_summary(metrics_brief)
+    summary_text = gemini_text or f"{run_sentence} {strength_sentence}"
+
+    return {
+        "run_status": run_status,           # go | easy | rest
+        "strength_status": strength_status, # go | light | rest
+        "summary": summary_text,
+        "source": "gemini" if gemini_text else "coach_engine",
     }
 
 

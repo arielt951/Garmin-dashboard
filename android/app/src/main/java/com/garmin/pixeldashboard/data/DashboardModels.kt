@@ -21,6 +21,7 @@ data class DashboardSnapshot(
     @SerialName("latest_activity") val latestActivity: LatestActivityData? = null,
     @SerialName("last_run") val lastRun: LatestActivityData? = null,
     @SerialName("last_strength") val lastStrength: LastStrengthData? = null,
+    @SerialName("ai_summary") val aiSummary: AiSummaryData? = null,
     @SerialName("from_cache") val fromCache: Boolean = false,
     val stale: Boolean = false,
     val error: String? = null
@@ -203,8 +204,34 @@ data class DashboardSnapshot(
                     StrengthSetDetail(3, "Squat", 7, 70.0, 38),
                     StrengthSetDetail(4, "Pull-Up", 10, 0.0, 25)
                 )
+            ),
+            aiSummary = AiSummaryData(
+                runStatus = "go",
+                strengthStatus = "go",
+                summary = "Running: Green light to run (readiness 74, ACWR 1.14 optimal). Strength: Ready for a full session with Body Battery at 82.",
+                source = "coach_engine"
             )
         )
+    }
+}
+
+@Serializable
+data class AiSummaryData(
+    @SerialName("run_status") val runStatus: String = "easy",
+    @SerialName("strength_status") val strengthStatus: String = "light",
+    val summary: String = "",
+    val source: String = "coach_engine"
+) {
+    fun runBadgeLabel(): String = when (runStatus.lowercase()) {
+        "go" -> "RUN: GO"
+        "easy" -> "RUN: EASY"
+        else -> "RUN: REST"
+    }
+
+    fun strengthBadgeLabel(): String = when (strengthStatus.lowercase()) {
+        "go" -> "LIFT: GO"
+        "light" -> "LIFT: LIGHT"
+        else -> "LIFT: REST"
     }
 }
 

@@ -178,7 +178,75 @@ class GarminFullWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(9.dp))
+            Spacer(modifier = GlanceModifier.height(7.dp))
+
+            // Top AI Coach Summary (2 sentences: Running & Strength readiness)
+            snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .cornerRadius(14.dp)
+                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "AI COACH",
+                            style = TextStyle(
+                                color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .cornerRadius(6.dp)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = ai.runBadgeLabel(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.runStatus)),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                        Spacer(modifier = GlanceModifier.width(5.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .cornerRadius(6.dp)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = ai.strengthBadgeLabel(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.strengthStatus)),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                    Spacer(modifier = GlanceModifier.height(3.dp))
+                    Text(
+                        text = ai.summary,
+                        style = TextStyle(
+                            color = WidgetPalette.cp(WidgetPalette.TextPrimary),
+                            fontSize = 10.sp
+                        ),
+                        maxLines = if (showBottomDetails) 3 else 2
+                    )
+                }
+                Spacer(modifier = GlanceModifier.height(7.dp))
+            }
 
             // Primary 3-tile row: each tile deep-links to its own detail sheet
             Row(modifier = GlanceModifier.fillMaxWidth()) {

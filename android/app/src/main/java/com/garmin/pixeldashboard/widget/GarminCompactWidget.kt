@@ -193,45 +193,105 @@ class GarminCompactWidget : GlanceAppWidget() {
                     }
 
                     if (size.height >= 100.dp) {
-                        Spacer(modifier = GlanceModifier.height(8.dp))
-                        Row(
-                            modifier = GlanceModifier
-                                .fillMaxWidth()
-                                .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD)),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
+                        Spacer(modifier = GlanceModifier.height(6.dp))
+                        val ai = snapshot.aiSummary
+                        if (ai != null && ai.summary.isNotBlank()) {
+                            Column(
                                 modifier = GlanceModifier
-                                    .background(WidgetPalette.cp(WidgetPalette.BgPill))
-                                    .cornerRadius(8.dp)
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .fillMaxWidth()
+                                    .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
                             ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                            .cornerRadius(6.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = ai.runBadgeLabel(),
+                                            style = TextStyle(
+                                                color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.runStatus)),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                    Spacer(modifier = GlanceModifier.width(5.dp))
+                                    Box(
+                                        modifier = GlanceModifier
+                                            .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                            .cornerRadius(6.dp)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = ai.strengthBadgeLabel(),
+                                            style = TextStyle(
+                                                color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.strengthStatus)),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                    Spacer(modifier = GlanceModifier.defaultWeight())
+                                    Text(
+                                        text = if (isDemo) "Demo" else snapshot.shortSyncTime(),
+                                        style = TextStyle(
+                                            color = WidgetPalette.cp(WidgetPalette.TextMuted),
+                                            fontSize = 9.sp
+                                        )
+                                    )
+                                }
+                                Spacer(modifier = GlanceModifier.height(3.dp))
                                 Text(
-                                    text = snapshot.trainingStatus.status.uppercase(),
+                                    text = ai.summary,
                                     style = TextStyle(
-                                        color = WidgetPalette.cp(statusColor),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
+                                        color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                                        fontSize = 9.sp
+                                    ),
+                                    maxLines = 2
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = GlanceModifier
+                                    .fillMaxWidth()
+                                    .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = GlanceModifier
+                                        .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                        .cornerRadius(8.dp)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = snapshot.trainingStatus.status.uppercase(),
+                                        style = TextStyle(
+                                            color = WidgetPalette.cp(statusColor),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                }
+                                Spacer(modifier = GlanceModifier.width(6.dp))
+                                Text(
+                                    text = "R ${snapshot.weekly.runsCount}/${config.weeklyRunsGoal} · S ${snapshot.weekly.strengthCount}/${config.weeklyStrengthGoal} · ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
+                                    style = TextStyle(
+                                        color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                                        fontSize = 10.sp
+                                    ),
+                                    maxLines = 1
+                                )
+                                Spacer(modifier = GlanceModifier.defaultWeight())
+                                Text(
+                                    text = if (isDemo) "Demo" else snapshot.shortSyncTime(),
+                                    style = TextStyle(
+                                        color = WidgetPalette.cp(WidgetPalette.TextMuted),
+                                        fontSize = 10.sp
                                     )
                                 )
                             }
-                            Spacer(modifier = GlanceModifier.width(6.dp))
-                            Text(
-                                text = "R ${snapshot.weekly.runsCount}/${config.weeklyRunsGoal} · S ${snapshot.weekly.strengthCount}/${config.weeklyStrengthGoal} · ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
-                                style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.TextSecondary),
-                                    fontSize = 10.sp
-                                ),
-                                maxLines = 1
-                            )
-                            Spacer(modifier = GlanceModifier.defaultWeight())
-                            Text(
-                                text = if (isDemo) "Demo" else snapshot.shortSyncTime(),
-                                style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.TextMuted),
-                                    fontSize = 10.sp
-                                )
-                            )
                         }
                     }
                 }
