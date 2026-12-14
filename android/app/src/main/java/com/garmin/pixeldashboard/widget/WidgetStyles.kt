@@ -60,6 +60,7 @@ data class AppColors(
     val amber: Color,
     val coral: Color,
     val violet: Color,
+    val aiBg: Color,
     val onAccentButton: Color
 ) {
     fun readinessColor(score: Int?): Color = when {
@@ -114,6 +115,7 @@ val DarkAppColors = AppColors(
     amber = Color(0xFFFBBF24),
     coral = Color(0xFFFB7185),
     violet = Color(0xFFA78BFA),
+    aiBg = Color(0xFF172642),
     onAccentButton = Color(0xFF0B1120)
 )
 
@@ -131,6 +133,7 @@ val LightAppColors = AppColors(
     amber = Color(0xFFD97706),
     coral = Color(0xFFE11D48),
     violet = Color(0xFF7C3AED),
+    aiBg = Color(0xFFE5F2FE),
     onAccentButton = Color(0xFFFFFFFF)
 )
 
@@ -143,6 +146,7 @@ val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
 object WidgetPalette {
     val BgCard: GlanceColorProvider = ColorProvider(day = LightAppColors.bgCard, night = DarkAppColors.bgCard)
     val BgTile: GlanceColorProvider = ColorProvider(day = LightAppColors.bgTile, night = DarkAppColors.bgTile)
+    val BgAi: GlanceColorProvider = ColorProvider(day = LightAppColors.aiBg, night = DarkAppColors.aiBg)
     val BgPill: GlanceColorProvider = ColorProvider(day = LightAppColors.bgPill, night = DarkAppColors.bgPill)
     val TrackBg: GlanceColorProvider = ColorProvider(day = LightAppColors.trackBg, night = DarkAppColors.trackBg)
 
