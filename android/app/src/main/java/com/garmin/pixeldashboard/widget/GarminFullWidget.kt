@@ -3,7 +3,6 @@ package com.garmin.pixeldashboard.widget
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -43,15 +42,8 @@ import com.garmin.pixeldashboard.data.LoadBand
 
 class GarminFullWidget : GlanceAppWidget() {
 
-    companion object {
-        private val MEDIUM = DpSize(250.dp, 140.dp)
-        private val LARGE = DpSize(280.dp, 230.dp)
-        private val XLARGE = DpSize(300.dp, 320.dp)
-    }
-
-    override val sizeMode: SizeMode = SizeMode.Responsive(
-        setOf(MEDIUM, LARGE, XLARGE)
-    )
+    // Exact sizing adapts cleanly to Pixel Launcher's real resized dimensions (no dead bottom gap)
+    override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = DashboardStore.getState(context)
@@ -76,15 +68,16 @@ class GarminFullWidget : GlanceAppWidget() {
         lastError: String?
     ) {
         val size = LocalSize.current
-        val showLoadFocus = size.height >= 210.dp
-        val showBottomDetails = size.height >= 285.dp
+        val showLoadFocus = size.height >= 185.dp
+        val showWorkouts = size.height >= 245.dp
+        val showRaceStrip = size.height >= 365.dp
 
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(WidgetPalette.cp(WidgetPalette.BgCard))
                 .cornerRadius(24.dp)
-                .padding(13.dp)
+                .padding(12.dp)
         ) {
             // Header: Status Pill + ACWR + Weekly Split (tap -> Load Detail) + Refresh
             Row(
@@ -178,75 +171,7 @@ class GarminFullWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(7.dp))
-
-            // Top AI Coach Summary (2 sentences: Running & Strength readiness)
-            snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
-                Column(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
-                        .cornerRadius(14.dp)
-                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = GlanceModifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "AI COACH",
-                            style = TextStyle(
-                                color = WidgetPalette.cp(WidgetPalette.Cyan),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                        Spacer(modifier = GlanceModifier.width(6.dp))
-                        Box(
-                            modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
-                                .cornerRadius(6.dp)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = ai.runBadgeLabel(),
-                                style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.runStatus)),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                        }
-                        Spacer(modifier = GlanceModifier.width(5.dp))
-                        Box(
-                            modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
-                                .cornerRadius(6.dp)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = ai.strengthBadgeLabel(),
-                                style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.strengthStatus)),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                        }
-                    }
-                    Spacer(modifier = GlanceModifier.height(3.dp))
-                    Text(
-                        text = ai.summary,
-                        style = TextStyle(
-                            color = WidgetPalette.cp(WidgetPalette.TextPrimary),
-                            fontSize = 10.sp
-                        ),
-                        maxLines = if (showBottomDetails) 3 else 2
-                    )
-                }
-                Spacer(modifier = GlanceModifier.height(7.dp))
-            }
+            Spacer(modifier = GlanceModifier.height(8.dp))
 
             // Primary 3-tile row: each tile deep-links to its own detail sheet
             Row(modifier = GlanceModifier.fillMaxWidth()) {
@@ -283,7 +208,7 @@ class GarminFullWidget : GlanceAppWidget() {
             }
 
             if (showLoadFocus) {
-                Spacer(modifier = GlanceModifier.height(8.dp))
+                Spacer(modifier = GlanceModifier.height(7.dp))
 
                 // Load Focus + Acute Optimal Load card (tap -> Load Detail)
                 Column(
@@ -331,20 +256,21 @@ class GarminFullWidget : GlanceAppWidget() {
                 }
             }
 
-            if (showBottomDetails) {
-                Spacer(modifier = GlanceModifier.height(8.dp))
+            if (showWorkouts) {
+                Spacer(modifier = GlanceModifier.height(7.dp))
 
-                // Weekly Intensity Minutes Bar (tap -> Load Detail)
+                // Weekly Intensity + Latest Run / Last Strength (tap workout -> Garmin Connect!)
                 Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .background(WidgetPalette.cp(WidgetPalette.BgTile))
                         .cornerRadius(14.dp)
-                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Row(
-                        modifier = GlanceModifier.fillMaxWidth(),
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -372,78 +298,169 @@ class GarminFullWidget : GlanceAppWidget() {
                         color = WidgetPalette.cp(WidgetPalette.Emerald),
                         backgroundColor = WidgetPalette.cp(WidgetPalette.TrackBg)
                     )
-                }
 
-                // Dual recent workouts: tap opens Garmin Connect directly to that exact workout!
-                val run = snapshot.lastRun ?: snapshot.latestActivity
-                val lift = snapshot.lastStrength
-                if (run != null || lift != null) {
-                    Spacer(modifier = GlanceModifier.height(7.dp))
-                    Column(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .background(WidgetPalette.cp(WidgetPalette.BgTile))
-                            .cornerRadius(14.dp)
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                    ) {
-                        run?.let { r ->
-                            Row(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .clickable(DeepLinks.openGarminActivity(r.id, DeepLinks.SECTION_RUN)),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "RUN (${r.shortDate()}) · ${r.summaryLine()}",
-                                    modifier = GlanceModifier.defaultWeight(),
-                                    style = TextStyle(
-                                        color = WidgetPalette.cp(WidgetPalette.TextPrimary),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1
+                    val run = snapshot.lastRun ?: snapshot.latestActivity
+                    val lift = snapshot.lastStrength
+                    if (run != null) {
+                        Spacer(modifier = GlanceModifier.height(6.dp))
+                        Row(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .clickable(DeepLinks.openGarminActivity(run.id, DeepLinks.SECTION_RUN)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "RUN (${run.shortDate()}) · ${run.summaryLine()}",
+                                modifier = GlanceModifier.defaultWeight(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.TextPrimary),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = " ↗",
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    text = " ↗",
-                                    style = TextStyle(
-                                        color = WidgetPalette.cp(WidgetPalette.Cyan),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                )
-                            }
-                        }
-                        if (run != null && lift != null) {
-                            Spacer(modifier = GlanceModifier.height(4.dp))
-                        }
-                        lift?.let { s ->
-                            Row(
-                                modifier = GlanceModifier
-                                    .fillMaxWidth()
-                                    .clickable(DeepLinks.openGarminActivity(s.id, DeepLinks.SECTION_STRENGTH)),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "LIFT (${s.shortDate()}) · ${s.summaryLine}",
-                                    modifier = GlanceModifier.defaultWeight(),
-                                    style = TextStyle(
-                                        color = WidgetPalette.cp(WidgetPalette.Amber),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = " ↗",
-                                    style = TextStyle(
-                                        color = WidgetPalette.cp(WidgetPalette.Amber),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                )
-                            }
+                            )
                         }
                     }
+                    if (lift != null) {
+                        Spacer(modifier = GlanceModifier.height(4.dp))
+                        Row(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .clickable(DeepLinks.openGarminActivity(lift.id, DeepLinks.SECTION_STRENGTH)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "LIFT (${lift.shortDate()}) · ${lift.summaryLine}",
+                                modifier = GlanceModifier.defaultWeight(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.Amber),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = " ↗",
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.Amber),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showRaceStrip && snapshot.fitness.racePredictions != null) {
+                val rp = snapshot.fitness.racePredictions
+                Spacer(modifier = GlanceModifier.height(7.dp))
+                Row(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .cornerRadius(14.dp)
+                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_VO2MAX))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "5K ${rp.time5k ?: "--"} · 10K ${rp.time10k ?: "--"} · HM ${rp.timeHalfMarathon ?: "--"}",
+                        modifier = GlanceModifier.defaultWeight(),
+                        style = TextStyle(
+                            color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "End ${snapshot.fitness.enduranceScore ?: "--"}",
+                        style = TextStyle(
+                            color = WidgetPalette.cp(WidgetPalette.Violet),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Bottom AI Coach Summary Card: fills the remaining bottom space cleanly!
+            snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
+                Spacer(modifier = GlanceModifier.height(7.dp))
+                Column(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .defaultWeight()
+                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .cornerRadius(14.dp)
+                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "AI COACH",
+                            style = TextStyle(
+                                color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .cornerRadius(6.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = ai.runBadgeLabel(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.runStatus)),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                        Spacer(modifier = GlanceModifier.width(5.dp))
+                        Box(
+                            modifier = GlanceModifier
+                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .cornerRadius(6.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = ai.strengthBadgeLabel(),
+                                style = TextStyle(
+                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.strengthStatus)),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                    Spacer(modifier = GlanceModifier.height(4.dp))
+                    Text(
+                        text = ai.summary,
+                        style = TextStyle(
+                            color = WidgetPalette.cp(WidgetPalette.TextPrimary),
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 4
+                    )
                 }
             }
         }
