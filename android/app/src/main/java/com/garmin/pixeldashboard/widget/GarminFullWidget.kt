@@ -2,7 +2,6 @@ package com.garmin.pixeldashboard.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -34,6 +33,7 @@ import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
+import androidx.glance.unit.ColorProvider
 import com.garmin.pixeldashboard.R
 import com.garmin.pixeldashboard.data.DashboardConfig
 import com.garmin.pixeldashboard.data.DashboardSnapshot
@@ -42,7 +42,6 @@ import com.garmin.pixeldashboard.data.LoadBand
 
 class GarminFullWidget : GlanceAppWidget() {
 
-    // Exact sizing adapts cleanly to Pixel Launcher's real resized dimensions (no dead bottom gap)
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -75,11 +74,11 @@ class GarminFullWidget : GlanceAppWidget() {
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
-                .background(WidgetPalette.cp(WidgetPalette.BgCard))
+                .background(WidgetPalette.BgCard)
                 .cornerRadius(24.dp)
                 .padding(12.dp)
         ) {
-            // Header: Status Pill + ACWR + Weekly Split (tap -> Load Detail) + Refresh
+            // Header: Status Pill + ACWR + Weekly Split + Refresh
             Row(
                 modifier = GlanceModifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -92,16 +91,14 @@ class GarminFullWidget : GlanceAppWidget() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .background(WidgetPalette.BgPill)
                                 .cornerRadius(8.dp)
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = snapshot.trainingStatus.status.uppercase(),
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(
-                                        WidgetPalette.statusColor(snapshot.trainingStatus.status)
-                                    ),
+                                    color = WidgetPalette.statusColor(snapshot.trainingStatus.status),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -111,9 +108,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = "ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
                             style = TextStyle(
-                                color = WidgetPalette.cp(
-                                    WidgetPalette.acwrColor(snapshot.trainingStatus.acwrStatus)
-                                ),
+                                color = WidgetPalette.acwrColor(snapshot.trainingStatus.acwrStatus),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             ),
@@ -122,14 +117,14 @@ class GarminFullWidget : GlanceAppWidget() {
                         Spacer(modifier = GlanceModifier.width(6.dp))
                         Box(
                             modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                                .background(WidgetPalette.BgTile)
                                 .cornerRadius(7.dp)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = "R ${snapshot.weekly.runsCount}/${config.weeklyRunsGoal} · S ${snapshot.weekly.strengthCount}/${config.weeklyStrengthGoal}",
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                    color = WidgetPalette.Cyan,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold
                                 ),
@@ -146,9 +141,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         text = if (isDemo) "Tap any stat to inspect"
                         else "${sleepHrvSnippet}Synced ${snapshot.shortSyncTime()}",
                         style = TextStyle(
-                            color = WidgetPalette.cp(
-                                if (lastError != null && !isDemo) WidgetPalette.Amber else WidgetPalette.TextMuted
-                            ),
+                            color = if (lastError != null && !isDemo) WidgetPalette.Amber else WidgetPalette.TextMuted,
                             fontSize = 10.sp
                         ),
                         maxLines = 1
@@ -158,7 +151,7 @@ class GarminFullWidget : GlanceAppWidget() {
                 Box(
                     modifier = GlanceModifier
                         .size(30.dp)
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .background(WidgetPalette.BgTile)
                         .cornerRadius(15.dp)
                         .clickable(actionRunCallback<RefreshActionCallback>()),
                     contentAlignment = Alignment.Center
@@ -173,7 +166,7 @@ class GarminFullWidget : GlanceAppWidget() {
 
             Spacer(modifier = GlanceModifier.height(8.dp))
 
-            // Primary 3-tile row: each tile deep-links to its own detail sheet
+            // Primary 3-tile row
             Row(modifier = GlanceModifier.fillMaxWidth()) {
                 KpiTile(
                     title = "READINESS",
@@ -210,11 +203,10 @@ class GarminFullWidget : GlanceAppWidget() {
             if (showLoadFocus) {
                 Spacer(modifier = GlanceModifier.height(7.dp))
 
-                // Load Focus + Acute Optimal Load card (tap -> Load Detail)
                 Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .background(WidgetPalette.BgTile)
                         .cornerRadius(14.dp)
                         .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD))
                         .padding(horizontal = 10.dp, vertical = 7.dp)
@@ -226,7 +218,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = "LOAD ${snapshot.trainingStatus.acuteLoad ?: "--"} (OPT ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"})",
                             style = TextStyle(
-                                color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                                color = WidgetPalette.TextSecondary,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             ),
@@ -236,10 +228,8 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = snapshot.loadFocus.feedback.replace("_", " "),
                             style = TextStyle(
-                                color = WidgetPalette.cp(
-                                    if (snapshot.loadFocus.feedback.equals("BALANCED", true))
-                                        WidgetPalette.Emerald else WidgetPalette.Amber
-                                ),
+                                color = if (snapshot.loadFocus.feedback.equals("BALANCED", true))
+                                    WidgetPalette.Emerald else WidgetPalette.Amber,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -259,11 +249,10 @@ class GarminFullWidget : GlanceAppWidget() {
             if (showWorkouts) {
                 Spacer(modifier = GlanceModifier.height(7.dp))
 
-                // Weekly Intensity + Latest Run / Last Strength (tap workout -> Garmin Connect!)
                 Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .background(WidgetPalette.BgTile)
                         .cornerRadius(14.dp)
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
@@ -276,7 +265,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = "WEEKLY INTENSITY",
                             style = TextStyle(
-                                color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                                color = WidgetPalette.TextSecondary,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -285,7 +274,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = "${snapshot.weekly.intensityMinutes} / ${snapshot.weekly.intensityGoal} min",
                             style = TextStyle(
-                                color = WidgetPalette.cp(WidgetPalette.Emerald),
+                                color = WidgetPalette.Emerald,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -295,8 +284,8 @@ class GarminFullWidget : GlanceAppWidget() {
                     LinearProgressIndicator(
                         progress = snapshot.weekly.progressFraction(),
                         modifier = GlanceModifier.fillMaxWidth().height(5.dp),
-                        color = WidgetPalette.cp(WidgetPalette.Emerald),
-                        backgroundColor = WidgetPalette.cp(WidgetPalette.TrackBg)
+                        color = WidgetPalette.Emerald,
+                        backgroundColor = WidgetPalette.TrackBg
                     )
 
                     val run = snapshot.lastRun ?: snapshot.latestActivity
@@ -313,7 +302,7 @@ class GarminFullWidget : GlanceAppWidget() {
                                 text = "RUN (${run.shortDate()}) · ${run.summaryLine()}",
                                 modifier = GlanceModifier.defaultWeight(),
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.TextPrimary),
+                                    color = WidgetPalette.TextPrimary,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
@@ -322,7 +311,7 @@ class GarminFullWidget : GlanceAppWidget() {
                             Text(
                                 text = " ↗",
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                    color = WidgetPalette.Cyan,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -341,7 +330,7 @@ class GarminFullWidget : GlanceAppWidget() {
                                 text = "LIFT (${lift.shortDate()}) · ${lift.summaryLine}",
                                 modifier = GlanceModifier.defaultWeight(),
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.Amber),
+                                    color = WidgetPalette.Amber,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
@@ -350,7 +339,7 @@ class GarminFullWidget : GlanceAppWidget() {
                             Text(
                                 text = " ↗",
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.Amber),
+                                    color = WidgetPalette.Amber,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -366,7 +355,7 @@ class GarminFullWidget : GlanceAppWidget() {
                 Row(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .background(WidgetPalette.BgTile)
                         .cornerRadius(14.dp)
                         .clickable(DeepLinks.openSection(DeepLinks.SECTION_VO2MAX))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -376,7 +365,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         text = "5K ${rp.time5k ?: "--"} · 10K ${rp.time10k ?: "--"} · HM ${rp.timeHalfMarathon ?: "--"}",
                         modifier = GlanceModifier.defaultWeight(),
                         style = TextStyle(
-                            color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                            color = WidgetPalette.TextSecondary,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Medium
                         ),
@@ -385,7 +374,7 @@ class GarminFullWidget : GlanceAppWidget() {
                     Text(
                         text = "End ${snapshot.fitness.enduranceScore ?: "--"}",
                         style = TextStyle(
-                            color = WidgetPalette.cp(WidgetPalette.Violet),
+                            color = WidgetPalette.Violet,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         ),
@@ -394,14 +383,14 @@ class GarminFullWidget : GlanceAppWidget() {
                 }
             }
 
-            // Bottom AI Coach Summary Card: fills the remaining bottom space cleanly!
+            // Bottom AI Coach Summary Card
             snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
                 Spacer(modifier = GlanceModifier.height(7.dp))
                 Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .defaultWeight()
-                        .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                        .background(WidgetPalette.BgTile)
                         .cornerRadius(14.dp)
                         .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -414,7 +403,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         Text(
                             text = "AI COACH",
                             style = TextStyle(
-                                color = WidgetPalette.cp(WidgetPalette.Cyan),
+                                color = WidgetPalette.Cyan,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -422,14 +411,14 @@ class GarminFullWidget : GlanceAppWidget() {
                         Spacer(modifier = GlanceModifier.width(6.dp))
                         Box(
                             modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .background(WidgetPalette.BgPill)
                                 .cornerRadius(6.dp)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = ai.runBadgeLabel(),
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.runStatus)),
+                                    color = WidgetPalette.verdictColor(ai.runStatus),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -438,14 +427,14 @@ class GarminFullWidget : GlanceAppWidget() {
                         Spacer(modifier = GlanceModifier.width(5.dp))
                         Box(
                             modifier = GlanceModifier
-                                .background(WidgetPalette.cp(WidgetPalette.BgPill))
+                                .background(WidgetPalette.BgPill)
                                 .cornerRadius(6.dp)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = ai.strengthBadgeLabel(),
                                 style = TextStyle(
-                                    color = WidgetPalette.cp(WidgetPalette.verdictColor(ai.strengthStatus)),
+                                    color = WidgetPalette.verdictColor(ai.strengthStatus),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -456,7 +445,7 @@ class GarminFullWidget : GlanceAppWidget() {
                     Text(
                         text = ai.summary,
                         style = TextStyle(
-                            color = WidgetPalette.cp(WidgetPalette.TextPrimary),
+                            color = WidgetPalette.TextPrimary,
                             fontSize = 11.sp
                         ),
                         maxLines = 4
@@ -471,13 +460,13 @@ class GarminFullWidget : GlanceAppWidget() {
         title: String,
         value: String,
         subtitle: String,
-        accent: Color,
+        accent: ColorProvider,
         onClick: Action,
         modifier: GlanceModifier
     ) {
         Column(
             modifier = modifier
-                .background(WidgetPalette.cp(WidgetPalette.BgTile))
+                .background(WidgetPalette.BgTile)
                 .cornerRadius(14.dp)
                 .clickable(onClick)
                 .padding(horizontal = 8.dp, vertical = 7.dp)
@@ -485,7 +474,7 @@ class GarminFullWidget : GlanceAppWidget() {
             Text(
                 text = title,
                 style = TextStyle(
-                    color = WidgetPalette.cp(WidgetPalette.TextMuted),
+                    color = WidgetPalette.TextMuted,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
                 ),
@@ -495,7 +484,7 @@ class GarminFullWidget : GlanceAppWidget() {
             Text(
                 text = value,
                 style = TextStyle(
-                    color = WidgetPalette.cp(accent),
+                    color = accent,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold
                 ),
@@ -505,7 +494,7 @@ class GarminFullWidget : GlanceAppWidget() {
             Text(
                 text = subtitle,
                 style = TextStyle(
-                    color = WidgetPalette.cp(WidgetPalette.TextSecondary),
+                    color = WidgetPalette.TextSecondary,
                     fontSize = 9.sp
                 ),
                 maxLines = 1
@@ -521,7 +510,7 @@ class GarminFullWidget : GlanceAppWidget() {
                 Text(
                     text = label,
                     style = TextStyle(
-                        color = WidgetPalette.cp(WidgetPalette.TextMuted),
+                        color = WidgetPalette.TextMuted,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -530,7 +519,7 @@ class GarminFullWidget : GlanceAppWidget() {
                 Text(
                     text = band.load.toString(),
                     style = TextStyle(
-                        color = WidgetPalette.cp(barColor),
+                        color = barColor,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -540,8 +529,8 @@ class GarminFullWidget : GlanceAppWidget() {
             LinearProgressIndicator(
                 progress = band.progressFraction(),
                 modifier = GlanceModifier.fillMaxWidth().height(5.dp),
-                color = WidgetPalette.cp(barColor),
-                backgroundColor = WidgetPalette.cp(WidgetPalette.TrackBg)
+                color = barColor,
+                backgroundColor = WidgetPalette.TrackBg
             )
         }
     }
