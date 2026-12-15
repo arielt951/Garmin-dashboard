@@ -12,12 +12,16 @@ Write-Host "Connected ADB devices:" -ForegroundColor Cyan
 & $adb devices
 
 Write-Host "Installing $(Split-Path -Leaf $apk)..." -ForegroundColor Green
-$out = & $adb install -r $apk 2>&1
-if ($LASTEXITCODE -ne 0 -and ($out -match "INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+$ErrorActionPreference = "Continue"
+$out = (& $adb install -r $apk 2>&1 | Out-String)
+$code = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+
+if ($code -ne 0 -and ($out -match "INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
     Write-Host "Replacing previous debug signature with signed Release APK..." -ForegroundColor Yellow
     & $adb uninstall com.garmin.pixeldashboard | Out-Null
     & $adb install $apk
-} elseif ($LASTEXITCODE -ne 0) {
-    Write-Error ($out | Out-String)
+} elseif ($code -ne 0) {
+    Write-Error $out
 }
 Write-Host "Done! Open 'Garmin Live' on your Pixel 11 and sign in with Garmin." -ForegroundColor Green

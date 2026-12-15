@@ -1,88 +1,56 @@
 # Garmin Live Dashboard for Android (Pixel Home & Lock Screen Widgets)
 
-A live **Garmin sensor & training dashboard** for Android (built for Pixel devices, Android 12+) powered by **Kotlin + Jetpack Compose + Jetpack Glance** and a lightweight **FastAPI + `garminconnect`** sync service that pairs seamlessly with **Garmin MCP**.
+A live **Garmin sensor & training dashboard** for Android (Android 12+, built for Pixel devices) with **Material You Expressive** circular ring gauges, a 2-sentence **AI Coach Summary**, interactive detail sheets, and direct **Garmin Connect** workout deep links — available on your **Home Screen** and **Lock Screen**.
+
+---
+
+## Quick Install (For Friends & Everyday Users — 2 Minutes)
+
+No coding, no computer, and no server setup required:
+
+1. **Download the App (`~3.6 MB`)**
+   - On your Android phone, open **[Latest Release](https://github.com/arielt951/Garmin-dashboard/releases/latest)** and download **`app-release.apk`**.
+   - Tap the downloaded file to install *(if Android asks, allow "Install unknown apps" for your browser or Files app)*.
+2. **Sign In with Garmin**
+   - Open **Garmin Live**.
+   - Enter your **Garmin Connect email & password** and tap **Connect Garmin**.
+   - If you have Garmin 2-step verification (MFA) enabled, enter the 6-digit code Garmin sends to your email/phone.
+   - *Privacy:* Your password is used once to sign in and is **never stored**. Only encrypted OAuth tokens are saved, and tapping **Settings (⚙) → Sign Out** immediately deletes your session from the server.
+3. **Add Widgets to Your Home Screen & Lock Screen**
+   - Inside **Garmin Live**, open the **Widgets** tab and tap **Pin Full Dashboard Widget** or **Pin Lock / Compact Strip**.
+   - **Lock Screen (Pixel):** Swipe left on your Lock Screen *(or go to `Settings → Display → Lock screen → Widgets`)* and add **Garmin Lock & Compact Strip** or **Garmin Training Dashboard**.
+   - *(Optional)* Tap **⚙ (top-right)** to set your **Auto-sync** interval (`15m / 30m / 60m`) and your weekly **Runs / Strength** goals.
+
+### Interactive Widget & App Shortcuts
+- **✦ AI Coach Summary:** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary grounded in your recovery, ACWR, Body Battery, and recent workouts.
+- **Tap Readiness ring or AI Coach** → Readiness score, contributing factor % bars (Recovery, ACWR, Sleep, HRV, Stress), and overnight Sleep/HRV details.
+- **Tap VO2 Max ring** → VO2 Max trend (`↑/→/↓`), Lactate Threshold pace & HR, Running FTP, Endurance & Hill scores, Fitness Age, and **5K / 10K / Half / Marathon** race predictions.
+- **Tap Body Battery ring** → Body Battery high/low/charged/drained, Resting HR vs. 7d avg, Stress, Steps, and Active/Total calories.
+- **Tap Optimal Load bar** → Acute vs. Chronic load, Optimal range marker, 4-week Load Focus bands, and Weekly Split + Intensity Minutes.
+- **Tap `RUN ↗` or `LIFT ↗`** → Jumps directly into that exact workout in the **Garmin Connect** app (or tap the card in the **Workouts** tab for per-km splits and set-by-set strength logs).
+- **Theme:** Automatically matches your phone’s **Light** and **Dark** system theme.
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     Watch["Garmin Watch\n(fenix / Forerunner)"] -->|Bluetooth Sync| GC["Garmin Connect"]
-    GC -->|garminconnect OAuth tokens| MCP["Garmin MCP\n(AI Coaching & Analysis)"]
-    GC -->|Same ~/.garminconnect tokens| API["FastAPI Sync Backend\n(Local PC / Tailscale or Fly.io)"]
-    API -->|HTTPS + X-API-Key| App["Android App & Glance Widgets\n(Home Screen & Lock Screen)"]
+    GC -->|garminconnect OAuth2| API["FastAPI Multi-User Backend\n(Google Cloud Run + Firestore)"]
+    GC -.->|Optional Shared Tokens| MCP["Garmin MCP\n(AI Coaching in IDE)"]
+    API -->|HTTPS + Bearer Token| App["Garmin Live Android App\n(Home & Lock Screen Widgets)"]
 ```
-
-### What’s Shown on Your Widgets
-- **Top AI Coach Summary (2 Sentences):** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary right at the top of both the app and widgets (powered by a built-in sports-science coach engine, with optional `GEMINI_API_KEY` LLM phrasing).
-- **Garmin Lock & Compact Strip** (`home_screen|keyguard`): Readiness score, Recovery hours, VO2 Max (with `↑/→/↓` trend), Body Battery, Resting HR, Weekly Run/Strength split, AI Coach verdict strip, and tap-to-refresh.
-- **Garmin Training Dashboard** (`home_screen|keyguard`, resizable `4×2` → `4×4`):
-  - Training Status, ACWR ratio & Acute Load vs. Optimal window
-  - Weekly Hybrid Split (`Runs X/2 · Strength Y/3`, configurable) + Intensity Minutes progress bar
-  - Training Readiness, Recovery time, Sleep score & overnight HRV status
-  - VO2 Max (`↑/→/↓` trend), Lactate Threshold (pace & HR), Endurance Score, Hill Score, Fitness Age & Race Predictions (5K / 10K / Half / Marathon)
-  - Body Battery, Resting HR (7-day avg), Stress
-  - 4-Week Load Focus bars (Low Aerobic / High Aerobic / Anaerobic)
-  - Separate **Latest Run** & **Last Strength Session** cards (including exercise-by-exercise sets, reps, top weight, and total volume in the companion app)
-- **Interactive Deep Links:** Tap any tile on the widget (Readiness, VO2 Max, Sensors, or Load Focus) to open its detailed breakdown sheet in the app (Readiness factor %, LT/FTP, per-km splits, set-by-set strength log), or tap **RUN** / **LIFT** directly to jump straight into that exact workout in **Garmin Connect**.
-- **Companion App:** Full scrollable live dashboard, interactive detail sheets, one-tap **Open in Garmin Connect** buttons, backend URL / API key / weekly split goals config, automatic local timezone formatting, background `WorkManager` sync (`15m` / `30m` / `60m`), and one-tap **Pin Full / Pin Compact** widget buttons.
 
 ---
 
-## Step 1 — Connect to Garmin MCP (and Generate Shared OAuth Tokens)
+## Self-Hosting & Developer Setup
 
-This dashboard reuses the exact same `~/.garminconnect/garmin_tokens.json` OAuth token file created by **`garmin-mcp`** (`garminconnect >= 0.3.2`), so you only authenticate with Garmin once for both your AI training assistant and your phone widgets.
+Want to host your own backend, build the APK yourself, or connect alongside **Garmin MCP**?
 
-### 1.1 Install & Authenticate `garmin-mcp`
-Using [`uv`](https://docs.astral.sh/uv/):
+### Option A — Deploy Multi-User Backend to Google Cloud Run + Firestore *(Recommended — \$0 Always Free)*
 
-```bash
-# Install garmin-mcp globally as a uv tool (Python 3.12+)
-uv tool install garmin-mcp
-
-# Run initial Garmin Connect authentication (handles MFA once and saves tokens to ~/.garminconnect/)
-garmin-mcp-auth
-```
-
-*(Alternatively, authenticate directly with Python + `garminconnect`:)*
-```python
-from garminconnect import Garmin
-client = Garmin("your-email@example.com", "your-password")
-client.login()
-client.garth.dump("~/.garminconnect")  # or client.client.dump("~/.garminconnect") in v0.3+
-```
-
-Verify your token directory exists:
-- **Windows:** `C:\Users\<YOU>\.garminconnect\garmin_tokens.json`
-- **macOS / Linux:** `~/.garminconnect/garmin_tokens.json`
-
-### 1.2 Register Garmin MCP in Your AI IDE / Client
-Add the `garmin` server to your MCP config (e.g. Antigravity, Claude Desktop, or Cursor):
-
-```json
-{
-  "mcpServers": {
-    "garmin": {
-      "command": "uvx",
-      "args": ["garmin-mcp"],
-      "env": {
-        "GARMINTOKENS": "~/.garminconnect"
-      }
-    }
-  }
-}
-```
-
-Once connected, you can ask your AI assistant to inspect your training status, edit HR zones, review strength sets, or schedule workouts — while this dashboard displays the same live metrics right on your Pixel Home Screen and Lock Screen.
-
----
-
-## Step 2 — Run the Live Dashboard Backend (`backend/`)
-
-The FastAPI service caches `GET /api/dashboard` for 15 minutes (`CACHE_TTL_SECONDS=900`) so your widgets load fast without hitting Garmin rate limits, while supporting `?force=true` (60s cooldown) for tap-to-refresh.
-
-### Option A — Deploy to Google Cloud Run + Firestore *(Recommended — \$0 Always Free + Multi-User for Friends)*
-
-Friends install one pre-wired APK and simply enter their **Garmin Email + Password** *(+ MFA code if enabled)*. Passwords are never stored — only Fernet-encrypted OAuth tokens per user in Firestore.
+Cloud Run + Firestore stay within Google Cloud's Always Free tier for personal use and small groups of friends, while persisting rotated Garmin OAuth2 tokens safely across container restarts.
 
 ```bash
 # 1. Enable APIs & create Always Free Firestore DB
@@ -99,123 +67,93 @@ gcloud run deploy garmin-live-api \
   --set-env-vars="USE_FIRESTORE=true,TOKEN_ENCRYPTION_KEY=<64-char-random-secret>,CACHE_TTL_SECONDS=900"
 ```
 
-Then build the compact signed Release APK with your Cloud Run URL pre-wired so friends never enter a URL:
+*(Optional)* Add `GEMINI_API_KEY=<key>` to `--set-env-vars` if you want Gemini LLM phrasing for the 2-sentence AI Coach summary instead of the built-in sports-science coach engine.
+
+### Option B — Connect to Garmin MCP & Run Locally (PC / Tailscale)
+
+If you also use **`garmin-mcp`** with an AI assistant (Antigravity, Claude Desktop, Cursor), the backend can reuse `~/.garminconnect/garmin_tokens.json` directly:
+
 ```bash
-cd android
-./gradlew assembleRelease -PDEFAULT_BACKEND_URL="https://<your-cloud-run-url>"
+# Install & authenticate garmin-mcp once
+uv tool install garmin-mcp
+garmin-mcp-auth
 ```
 
-### Option B — Run Locally on Your PC (Same Wi-Fi or Tailscale)
+Register `garmin` in your MCP client config:
+```json
+{
+  "mcpServers": {
+    "garmin": {
+      "command": "uvx",
+      "args": ["garmin-mcp"],
+      "env": {
+        "GARMINTOKENS": "~/.garminconnect"
+      }
+    }
+  }
+}
+```
 
+Then run the local FastAPI backend (`backend/`):
 ```bash
 cd backend
 python3.12 -m venv .venv
 # Windows: .\.venv\Scripts\pip install -r requirements.txt
 # macOS/Linux: ./.venv/bin/pip install -r requirements.txt
-```
-
-Start the server (automatically picks up `~/.garminconnect/garmin_tokens.json`):
-
-```powershell
-# Windows (also prints your LAN / Tailscale URLs)
-.\start-backend.ps1
-```
-```bash
-# macOS / Linux
-cd backend
 ./.venv/bin/uvicorn app:app --host 0.0.0.0 --port 8080
 ```
+*(On Windows, run `.\start-backend.ps1` to launch and print your LAN/Tailscale URL.)*
 
-Optionally create `backend/.env` from `backend/.env.example` to require an `X-API-Key` header (`DASHBOARD_API_KEY=...`).
+### Option C — Single-User Deploy on Fly.io (with Persistent Volume)
 
-### Option C — Deploy Single-User to Fly.io (with Persistent Volume)
-
-1. Install `flyctl` and sign in (`fly auth login`).
-2. Edit `backend/fly.toml` and set `app = "<your-unique-app-name>"`.
-3. Create the app, upload your base64-encoded Garmin tokens + a strong API key as encrypted Fly secrets, and deploy:
-
-**Windows (PowerShell):**
-```powershell
-cd backend
-fly apps create <your-unique-app-name> --org personal
-
-$b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\.garminconnect\garmin_tokens.json"))
-fly secrets set -a <your-unique-app-name> --stage `
-  "GARMIN_TOKENS_B64=$b64" `
-  "DASHBOARD_API_KEY=<choose-a-strong-random-key>" `
-  "CACHE_TTL_SECONDS=900"
-
-fly deploy --remote-only --yes
-fly scale count 1 --yes -a <your-unique-app-name>
-```
-
-**macOS / Linux:**
 ```bash
 cd backend
-fly apps create <your-unique-app-name> --org personal
+# Edit backend/fly.toml with your own unique app name
+fly apps create <your-app-name> --org personal
+fly volumes create garmin_data -a <your-app-name> -r fra -s 1 --yes
 
+# Upload base64-encoded ~/.garminconnect/garmin_tokens.json + API key
 B64=$(base64 < ~/.garminconnect/garmin_tokens.json | tr -d '\n')
-fly secrets set -a <your-unique-app-name> --stage \
+fly secrets set -a <your-app-name> --stage \
   GARMIN_TOKENS_B64="$B64" \
-  DASHBOARD_API_KEY="<choose-a-strong-random-key>" \
-  CACHE_TTL_SECONDS=900
+  DASHBOARD_API_KEY="<your-secret-key>" \
+  DISPLAY_TZ="Asia/Jerusalem"
 
-fly deploy --remote-only --yes
-fly scale count 1 --yes -a <your-unique-app-name>
-```
-
-Test your live endpoint:
-```bash
-curl -H "X-API-Key: <your-api-key>" https://<your-unique-app-name>.fly.dev/api/dashboard
+fly deploy -a <your-app-name> --remote-only --yes
 ```
 
 ---
 
-## Step 3 — Build & Install the Android App (`android/`)
+## Building the Android App From Source (`android/`)
 
 ### Requirements
-- **JDK 17 or 21** (Android Studio's bundled JBR works great)
+- **JDK 17 or 21**
 - **Android SDK Platform 34** (`compileSdk = 34`, `minSdk = 31`)
 
-### Build the APK
+### Build a Pre-Wired Compact Release APK (`~3.6 MB`)
 ```bash
 cd android
 # macOS / Linux
-./gradlew assembleDebug
+./gradlew assembleRelease -PDEFAULT_BACKEND_URL="https://<your-cloud-run-url>"
 
 # Windows
-.\gradlew.bat assembleDebug
+.\gradlew.bat assembleRelease "-PDEFAULT_BACKEND_URL=https://<your-cloud-run-url>"
 ```
 
-The APK is generated at:
-`android/app/build/outputs/apk/debug/app-debug.apk`
+*(To sign release builds automatically, create a gitignored `android/release-signing.properties` with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.)*
 
-### Install on Your Pixel / Android Phone
-Enable **USB Debugging** on your phone, connect via USB, and run:
+Install over USB:
 ```bash
-adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb install -r android/app/build/outputs/apk/release/app-release.apk
+# Or on Windows: .\install-pixel.ps1
 ```
-*(Or copy `app-debug.apk` to your phone and tap to sideload.)*
 
 ---
 
-## Step 4 — Connect & Pin Widgets on Pixel
-
-1. Open **Garmin Live** on your phone.
-2. Under **Live Backend Connection**, enter:
-   - **Backend URL:** `https://<your-unique-app-name>.fly.dev` *(or `http://<your-lan-or-tailscale-ip>:8080`)*
-   - **API Key:** `<your-api-key>`
-   - **Auto-sync:** `30m` *(or `15m` / `60m`)*
-3. Tap **Save & Sync Live Now**.
-4. Tap **Pin Full** or **Pin Compact** for your Home Screen, or add either widget to your Pixel **Lock Screen** widget page (`Settings → Display → Lock screen → Widgets` or swipe on Lock Screen).
-
----
-
-## Security & Privacy Notes
-- **Your Garmin credentials never live on your phone** and are **never committed to Git** (`.gitignore` excludes `.env`, `.garminconnect*`, and `*garmin_tokens*`).
-- On Fly.io, `GARMIN_TOKENS_B64` and `DASHBOARD_API_KEY` are stored as encrypted runtime secrets.
-- `GET /api/dashboard` returns `401 Unauthorized` without a valid `X-API-Key` header.
-- The backend uses **read-only** Garmin endpoints only — it cannot modify activities or account settings.
+## Security & Privacy
+- **No passwords stored:** Multi-user login authenticates with Garmin once, discards the password, and stores only **Fernet-encrypted** OAuth tokens in Firestore keyed by a SHA-256 hash of the user's Bearer session token.
+- **Read-only Garmin API:** The backend only reads stats/activities and cannot modify your Garmin account.
+- **Zero secrets in Git:** `.gitignore` excludes `.env`, `.garminconnect*`, `*garmin_tokens*`, `.local_sessions.json`, `*.jks`, `release-signing.properties`, and `*.apk`.
 
 ---
 
@@ -224,17 +162,18 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```text
 garmin-pixel-dashboard/
 ├── backend/
-│   ├── app.py                 # FastAPI live Garmin sync API + caching
-│   ├── requirements.txt       # fastapi, uvicorn, garminconnect>=0.3.2
-│   ├── Dockerfile             # Python 3.12 container for Fly.io / cloud
-│   ├── fly.toml               # Fly.io single-VM auto-stop config
+│   ├── app.py                 # FastAPI multi-user Garmin API, auth/MFA & AI Coach engine
+│   ├── storage.py             # Fernet-encrypted Firestore + local session store
+│   ├── requirements.txt       # fastapi, uvicorn, garminconnect, cryptography, firestore
+│   ├── Dockerfile             # Python 3.12 container for Cloud Run / Fly.io
+│   ├── fly.toml               # Optional Fly.io config with /data volume
 │   └── .env.example           # Environment variable template
 ├── android/
 │   ├── app/src/main/java/com/garmin/pixeldashboard/
-│   │   ├── data/              # Models, DataStore cache, OkHttp repository
+│   │   ├── data/              # Models, DataStore session/cache, OkHttp repository
 │   │   ├── worker/            # WorkManager background sync
-│   │   ├── widget/            # Jetpack Glance Full & Compact widgets
-│   │   └── ui/                # Compose companion app & settings
+│   │   ├── widget/            # Material You Glance widgets & Canvas ring/bar renderers
+│   │   └── ui/                # Login screen, 3-tab Compose dashboard & 6 detail sheets
 │   └── ...
 ├── start-backend.ps1          # One-click local backend launcher (Windows)
 ├── install-pixel.ps1          # One-click ADB installer (Windows)
