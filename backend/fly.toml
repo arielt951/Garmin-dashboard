@@ -4,6 +4,14 @@ primary_region = "fra"
 [build]
   dockerfile = "Dockerfile"
 
+[env]
+  GARMIN_TOKENS_DIR = "/data/garmin_tokens"
+  CACHE_FILE = "/data/.dashboard_cache.json"
+
+[mounts]
+  source = "garmin_data"
+  destination = "/data"
+
 [http_service]
   internal_port = 8080
   force_https = true

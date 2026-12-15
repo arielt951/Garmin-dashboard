@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -88,31 +89,44 @@ def _init_garmin_client(force_relogin: bool = False) -> Garmin:
         if _garmin_client is not None and not force_relogin:
             return _garmin_client
 
-        # 1. Try local token directory (~/.garminconnect)
         tokens_path = Path(GARMIN_TOKENS_DIR).expanduser()
-        if tokens_path.exists() and any(tokens_path.iterdir()):
+
+        # Resolve optional base64 seed (env var or ~/.garminconnect_base64)
+        b64_token = GARMIN_TOKENS_B64
+        if not b64_token and Path(GARMIN_TOKENS_B64_FILE).expanduser().exists():
+            b64_token = Path(GARMIN_TOKENS_B64_FILE).expanduser().read_text(encoding="utf-8").strip()
+
+        # If a base64 seed is provided, write it to tokens_path ONLY on first boot or when the seed changed,
+        # so rotated refresh tokens persisted on a volume are preserved across VM restarts.
+        if b64_token:
+            tokens_path.mkdir(parents=True, exist_ok=True)
+            token_file = tokens_path / "garmin_tokens.json"
+            seed_hash_file = tokens_path / ".seed_sha256"
+            new_hash = hashlib.sha256(b64_token.encode("utf-8")).hexdigest()
+            prev_hash = seed_hash_file.read_text(encoding="utf-8").strip() if seed_hash_file.exists() else ""
+
+            if not token_file.exists() or prev_hash != new_hash:
+                logger.info("Seeding Garmin token store at %s from GARMIN_TOKENS_B64", tokens_path)
+                try:
+                    decoded = base64.b64decode(b64_token).decode("utf-8")
+                    token_file.write_text(decoded, encoding="utf-8")
+                    seed_hash_file.write_text(new_hash, encoding="utf-8")
+                except Exception as exc:
+                    logger.warning("Base64 decode to garmin_tokens.json failed (%s); will try direct login", exc)
+
+        # 1. Authenticate using persistent token directory (auto-rotates & persists refresh tokens!)
+        if tokens_path.exists() and any(p.name != ".seed_sha256" for p in tokens_path.iterdir()):
             logger.info("Authenticating Garmin using token directory: %s", tokens_path)
             client = Garmin()
             client.login(str(tokens_path))
             _garmin_client = client
             return client
 
-        # 2. Try base64 token string (env var or ~/.garminconnect_base64)
-        b64_token = GARMIN_TOKENS_B64
-        if not b64_token and Path(GARMIN_TOKENS_B64_FILE).expanduser().exists():
-            b64_token = Path(GARMIN_TOKENS_B64_FILE).expanduser().read_text(encoding="utf-8").strip()
-
+        # 2. Direct base64 fallback if directory seeding wasn't applicable
         if b64_token:
-            logger.info("Authenticating Garmin using base64 token payload")
+            logger.info("Authenticating Garmin using direct base64 token payload")
             client = Garmin()
-            try:
-                client.login(b64_token)
-            except Exception:
-                # Fallback if base64 encodes garmin_tokens.json directly
-                decoded = base64.b64decode(b64_token).decode("utf-8")
-                tmp_dir = Path(tempfile.mkdtemp(prefix="garmin_tokens_"))
-                (tmp_dir / "garmin_tokens.json").write_text(decoded, encoding="utf-8")
-                client.login(str(tmp_dir))
+            client.login(b64_token)
             _garmin_client = client
             return client
 
@@ -124,7 +138,8 @@ def _init_garmin_client(force_relogin: bool = False) -> Garmin:
             client = Garmin(email, password)
             client.login()
             tokens_path.mkdir(parents=True, exist_ok=True)
-            client.client.dump(str(tokens_path))
+            if hasattr(client, "client") and hasattr(client.client, "dump"):
+                client.client.dump(str(tokens_path))
             _garmin_client = client
             return client
 
