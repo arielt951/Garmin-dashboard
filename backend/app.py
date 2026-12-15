@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -18,6 +19,10 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from garminconnect import Garmin
+from garminconnect.exceptions import GarminConnectAuthenticationError
+from pydantic import BaseModel
+
+from storage import SessionStore
 
 load_dotenv()
 
@@ -38,27 +43,39 @@ GARMIN_TOKENS_B64_FILE = os.getenv(
 )
 CACHE_FILE = Path(os.getenv("CACHE_FILE", str(Path(__file__).parent / ".dashboard_cache.json")))
 
-app = FastAPI(title="Garmin Pixel Live Dashboard API", version="1.1.0")
+app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
 _client_lock = threading.Lock()
 _cache_lock = threading.Lock()
+_mfa_lock = threading.Lock()
 _garmin_client: Optional[Garmin] = None
 _cached_payload: Optional[Dict[str, Any]] = None
 _cached_at: float = 0.0
+_session_store: Optional[SessionStore] = None
+# In-memory short-lived MFA tickets: {ticket: {"client": Garmin, "state": ..., "email": ..., "tz": ..., "expires": float}}
+_pending_mfa: Dict[str, Dict[str, Any]] = {}
 
 
-def _now_local() -> datetime:
-    if DISPLAY_TZ:
+def _get_session_store() -> SessionStore:
+    global _session_store
+    if _session_store is None:
+        _session_store = SessionStore()
+    return _session_store
+
+
+def _now_local(tz_override: Optional[str] = None) -> datetime:
+    tz_name = (tz_override or "").strip() or DISPLAY_TZ
+    if tz_name:
         try:
-            return datetime.now(ZoneInfo(DISPLAY_TZ))
+            return datetime.now(ZoneInfo(tz_name))
         except Exception as exc:
-            logger.warning("Invalid DISPLAY_TZ '%s': %s", DISPLAY_TZ, exc)
+            logger.warning("Invalid timezone '%s': %s", tz_name, exc)
     return datetime.now().astimezone()
 
 
@@ -393,9 +410,12 @@ def _current_week_start(today: date) -> date:
     return today - timedelta(days=days_since_sunday)
 
 
-def _fetch_live_dashboard() -> Dict[str, Any]:
-    client = _init_garmin_client()
-    now_dt = _now_local()
+def _fetch_live_dashboard(
+    client: Optional[Garmin] = None,
+    tz_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    client = client or _init_garmin_client()
+    now_dt = _now_local(tz_override)
     today = now_dt.date()
     today_iso = today.isoformat()
     start_14d = (today - timedelta(days=14)).isoformat()
@@ -925,27 +945,248 @@ def _build_ai_summary(payload: Dict[str, Any], now_dt: datetime) -> Dict[str, An
     }
 
 
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+    tz: Optional[str] = None
+
+
+class MfaRequest(BaseModel):
+    mfa_ticket: str
+    code: str
+    tz: Optional[str] = None
+
+
+def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+        return parts[1].strip()
+    return None
+
+
+def _client_from_tokens_json(tokens_json_str: str) -> Garmin:
+    with tempfile.TemporaryDirectory(prefix="garmin_u_") as tmp_dir:
+        token_file = Path(tmp_dir) / "garmin_tokens.json"
+        token_file.write_text(tokens_json_str, encoding="utf-8")
+        client = Garmin()
+        client.login(tmp_dir)
+        return client
+
+
+def _dump_client_tokens(client: Garmin) -> Optional[str]:
+    try:
+        if hasattr(client, "client") and hasattr(client.client, "dumps"):
+            return client.client.dumps()
+    except Exception as exc:
+        logger.warning("Failed to dump Garmin tokens: %s", exc)
+    return None
+
+
+def _prune_expired_mfa() -> None:
+    now = time.time()
+    expired = [k for k, v in _pending_mfa.items() if v.get("expires", 0) < now]
+    for k in expired:
+        _pending_mfa.pop(k, None)
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     _load_disk_cache()
+    _get_session_store()
 
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
+    store = _get_session_store()
     return {
         "status": "ok",
-        "cached": _cached_payload is not None,
-        "cache_age_seconds": int(time.time() - _cached_at) if _cached_at else None,
+        "version": "2.0.0",
+        "multi_user": True,
+        "firestore": store._use_firestore,
     }
+
+
+@app.post("/api/auth/login")
+def auth_login(req: LoginRequest) -> Dict[str, Any]:
+    email = req.email.strip()
+    password = req.password
+    if not email or not password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+
+    try:
+        client = Garmin(email=email, password=password, return_on_mfa=True)
+        status, state = client.login()
+    except GarminConnectAuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=f"Garmin login failed: {exc}") from exc
+    except Exception as exc:
+        logger.exception("Garmin login error for user")
+        raise HTTPException(status_code=502, detail=f"Could not connect to Garmin: {exc}") from exc
+
+    if status == "needs_mfa":
+        ticket = secrets.token_urlsafe(24)
+        with _mfa_lock:
+            _prune_expired_mfa()
+            _pending_mfa[ticket] = {
+                "client": client,
+                "state": state,
+                "email": email,
+                "tz": req.tz,
+                "expires": time.time() + 300,
+            }
+        return {"status": "mfa_required", "mfa_ticket": ticket}
+
+    tokens_json = _dump_client_tokens(client)
+    if not tokens_json:
+        raise HTTPException(status_code=500, detail="Login succeeded but token export failed")
+
+    session_token = secrets.token_urlsafe(32)
+    display_name = getattr(client, "display_name", "") or email.split("@")[0]
+
+    # Fetch initial live dashboard right away so the phone loads immediately
+    try:
+        dashboard = _fetch_live_dashboard(client=client, tz_override=req.tz)
+        cached_at = time.time()
+    except Exception as exc:
+        logger.warning("Initial post-login dashboard fetch failed: %s", exc)
+        dashboard = None
+        cached_at = 0.0
+
+    # Re-dump in case initial fetch rotated tokens
+    fresh_tokens = _dump_client_tokens(client) or tokens_json
+    _get_session_store().save_session(
+        session_token=session_token,
+        email=email,
+        display_name=display_name,
+        tokens_json_str=fresh_tokens,
+        cached_dashboard=dashboard,
+        cached_at=cached_at,
+    )
+
+    return {
+        "status": "ok",
+        "session_token": session_token,
+        "email": email,
+        "display_name": display_name,
+        "dashboard": dashboard,
+    }
+
+
+@app.post("/api/auth/mfa")
+def auth_mfa(req: MfaRequest) -> Dict[str, Any]:
+    with _mfa_lock:
+        _prune_expired_mfa()
+        entry = _pending_mfa.pop(req.mfa_ticket.strip(), None)
+
+    if not entry:
+        raise HTTPException(status_code=400, detail="MFA session expired. Please sign in again.")
+
+    client: Garmin = entry["client"]
+    state = entry["state"]
+    email: str = entry["email"]
+    tz_name = req.tz or entry.get("tz")
+
+    try:
+        client.resume_login(state, req.code.strip())
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=f"Invalid MFA code: {exc}") from exc
+
+    tokens_json = _dump_client_tokens(client)
+    if not tokens_json:
+        raise HTTPException(status_code=500, detail="MFA succeeded but token export failed")
+
+    session_token = secrets.token_urlsafe(32)
+    display_name = getattr(client, "display_name", "") or email.split("@")[0]
+
+    try:
+        dashboard = _fetch_live_dashboard(client=client, tz_override=tz_name)
+        cached_at = time.time()
+    except Exception as exc:
+        logger.warning("Initial post-MFA dashboard fetch failed: %s", exc)
+        dashboard = None
+        cached_at = 0.0
+
+    fresh_tokens = _dump_client_tokens(client) or tokens_json
+    _get_session_store().save_session(
+        session_token=session_token,
+        email=email,
+        display_name=display_name,
+        tokens_json_str=fresh_tokens,
+        cached_dashboard=dashboard,
+        cached_at=cached_at,
+    )
+
+    return {
+        "status": "ok",
+        "session_token": session_token,
+        "email": email,
+        "display_name": display_name,
+        "dashboard": dashboard,
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        _get_session_store().delete_session(bearer)
+    return {"status": "ok"}
 
 
 @app.get("/api/dashboard")
 def get_dashboard(
     force: bool = Query(default=False, description="Force live fetch from Garmin Connect"),
+    tz: Optional[str] = Query(default=None, description="Optional IANA timezone"),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
+    effective_tz = (tz or x_timezone or "").strip() or None
+    bearer = _extract_bearer(authorization)
+
+    # --- Path 1: Multi-user Bearer Session (Friends & Cloud Run default) ---
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        now = time.time()
+        cached_dash = session.get("cached_dashboard")
+        cached_at = float(session.get("cached_at") or 0.0)
+        age = now - cached_at
+
+        if cached_dash is not None:
+            if not force and age < CACHE_TTL_SECONDS:
+                return {**cached_dash, "from_cache": True, "cache_age_seconds": int(age)}
+            if force and age < FORCE_MIN_INTERVAL_SECONDS:
+                return {**cached_dash, "from_cache": True, "cache_age_seconds": int(age)}
+
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            payload = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+            rotated_tokens = _dump_client_tokens(user_client)
+            store.update_tokens_and_cache(
+                session_token=bearer,
+                tokens_json_str=rotated_tokens,
+                cached_dashboard=payload,
+                cached_at=time.time(),
+            )
+            return {**payload, "from_cache": False, "cache_age_seconds": 0}
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Multi-user Garmin sync failed")
+            if cached_dash is not None:
+                return {**cached_dash, "from_cache": True, "stale": True, "error": str(exc)}
+            raise HTTPException(status_code=502, detail=f"Garmin sync failed: {exc}") from exc
+
+    # --- Path 2: Legacy Single-User X-API-Key Mode ---
     if API_KEY and x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
 
     global _cached_payload, _cached_at
     now = time.time()
@@ -959,12 +1200,12 @@ def get_dashboard(
                 return {**_cached_payload, "from_cache": True, "cache_age_seconds": int(age)}
 
         try:
-            payload = _fetch_live_dashboard()
+            payload = _fetch_live_dashboard(tz_override=effective_tz)
         except Exception as exc:
             logger.exception("Live Garmin fetch failed; retrying fresh login")
             try:
                 _init_garmin_client(force_relogin=True)
-                payload = _fetch_live_dashboard()
+                payload = _fetch_live_dashboard(tz_override=effective_tz)
             except Exception as retry_exc:
                 if _cached_payload is not None:
                     return {
@@ -988,17 +1229,16 @@ def web_preview() -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Garmin Live Dashboard</title>
+  <title>Garmin Live Dashboard API</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0B101B; color: #F1F5F9; margin: 0; padding: 20px; }
+    body { font-family: system-ui, sans-serif; background: #0B101B; color: #F1F5F9; margin: 0; padding: 24px; }
     .card { max-width: 520px; margin: auto; background: #141C2E; border-radius: 20px; padding: 20px; border: 1px solid #24314D; }
-    pre { white-space: pre-wrap; font-size: 12px; color: #94A3B8; background: #0B101B; padding: 12px; border-radius: 12px; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h2>Garmin Live Dashboard API</h2>
-    <p>Protected endpoint: <code>GET /api/dashboard</code> (requires <code>X-API-Key</code>).</p>
+    <h2>Garmin Live Dashboard API v2</h2>
+    <p>Multi-user Cloud Run backend for the Garmin Live Android app &amp; widgets.</p>
   </div>
 </body>
 </html>"""

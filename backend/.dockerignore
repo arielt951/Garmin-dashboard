@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .env
 .dashboard_cache.json
+.local_sessions.json

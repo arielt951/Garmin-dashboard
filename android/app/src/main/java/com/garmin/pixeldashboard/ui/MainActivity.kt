@@ -79,10 +79,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.garmin.pixeldashboard.BuildConfig
 import com.garmin.pixeldashboard.data.DashboardRepository
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.DashboardStore
 import com.garmin.pixeldashboard.data.LoadBand
+import com.garmin.pixeldashboard.data.LoginOutcome
 import com.garmin.pixeldashboard.widget.DarkAppColors
 import com.garmin.pixeldashboard.widget.DeepLinks
 import com.garmin.pixeldashboard.widget.GarminCompactWidgetReceiver
@@ -167,6 +169,10 @@ private fun GarminDashboardApp(
     var statusNote by remember { mutableStateOf<String?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var loginLoading by remember { mutableStateOf(false) }
+    var loginError by remember { mutableStateOf<String?>(null) }
+    var pendingMfaTicket by remember { mutableStateOf<String?>(null) }
+    var pendingEmail by remember { mutableStateOf("") }
 
     LaunchedEffect(stored) {
         val state = stored ?: return@LaunchedEffect
@@ -177,10 +183,89 @@ private fun GarminDashboardApp(
             weeklyRunsGoal = state.config.weeklyRunsGoal
             weeklyStrengthGoal = state.config.weeklyStrengthGoal
             initializedFields = true
-            if (state.config.serverUrl.isNotBlank()) {
+            if (state.config.isSignedIn() && state.config.effectiveServerUrl().isNotBlank()) {
                 DashboardSyncWorker.schedulePeriodic(context, state.config.refreshMinutes)
             }
         }
+    }
+
+    val currentConfig = stored?.config
+    if (stored == null) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(LocalAppColors.current.bgCard),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = LocalAppColors.current.cyan)
+        }
+        return
+    }
+
+    if (currentConfig != null && !currentConfig.isSignedIn()) {
+        GarminLoginScreen(
+            isLoading = loginLoading,
+            errorMessage = loginError ?: stored?.lastError,
+            mfaTicket = pendingMfaTicket,
+            defaultServerUrl = BuildConfig.DEFAULT_BACKEND_URL,
+            initialCustomUrl = serverUrl,
+            onSubmitCredentials = { email, password, customUrl ->
+                scope.launch {
+                    loginLoading = true
+                    loginError = null
+                    pendingEmail = email
+                    when (val outcome = DashboardRepository.loginWithGarmin(context, email, password, customUrl)) {
+                        is LoginOutcome.Success -> {
+                            pendingMfaTicket = null
+                            loginError = null
+                        }
+                        is LoginOutcome.MfaRequired -> {
+                            pendingMfaTicket = outcome.mfaTicket
+                        }
+                        is LoginOutcome.Error -> {
+                            loginError = outcome.message
+                        }
+                    }
+                    loginLoading = false
+                }
+            },
+            onSubmitMfa = { code, customUrl ->
+                val ticket = pendingMfaTicket ?: return@GarminLoginScreen
+                scope.launch {
+                    loginLoading = true
+                    loginError = null
+                    when (val outcome = DashboardRepository.verifyMfaCode(context, ticket, code, pendingEmail, customUrl)) {
+                        is LoginOutcome.Success -> {
+                            pendingMfaTicket = null
+                            loginError = null
+                        }
+                        is LoginOutcome.Error -> {
+                            loginError = outcome.message
+                        }
+                        is LoginOutcome.MfaRequired -> {
+                            pendingMfaTicket = outcome.mfaTicket
+                        }
+                    }
+                    loginLoading = false
+                }
+            },
+            onCancelMfa = {
+                pendingMfaTicket = null
+                loginError = null
+            },
+            onUseLegacyApiKey = { url, key ->
+                scope.launch {
+                    loginLoading = true
+                    loginError = null
+                    DashboardStore.saveConfig(context, url, key, refreshMinutes, weeklyRunsGoal, weeklyStrengthGoal)
+                    DashboardSyncWorker.schedulePeriodic(context, refreshMinutes)
+                    val res = DashboardRepository.syncAndRefreshWidgets(context, forceLive = true)
+                    if (res.isFailure) {
+                        loginError = res.exceptionOrNull()?.message ?: "Connection failed"
+                    }
+                    loginLoading = false
+                }
+            }
+        )
+        return
     }
 
     val snapshot = stored?.snapshot ?: DashboardSnapshot.samplePlaceholder()
@@ -199,20 +284,8 @@ private fun GarminDashboardApp(
 
     val triggerManualRefresh: () -> Unit = {
         scope.launch {
-            if (serverUrl.isBlank()) {
-                showSettingsSheet = true
-                return@launch
-            }
             isSyncing = true
             statusNote = null
-            DashboardStore.saveConfig(
-                context = context,
-                url = serverUrl,
-                apiKey = apiKey,
-                refreshMinutes = refreshMinutes,
-                weeklyRunsGoal = weeklyRunsGoal,
-                weeklyStrengthGoal = weeklyStrengthGoal
-            )
             val res = DashboardRepository.syncAndRefreshWidgets(context, forceLive = true)
             statusNote = res.fold(
                 onSuccess = { "Synced live at ${it.shortSyncTime()}." },
@@ -239,11 +312,20 @@ private fun GarminDashboardApp(
             statusNote = res.fold(
                 onSuccess = {
                     showSettingsSheet = false
-                    "Live sync succeeded (${it.shortSyncTime()})."
+                    "Saved & synced (${it.shortSyncTime()})."
                 },
                 onFailure = { "Sync error: ${it.message}" }
             )
             isSyncing = false
+        }
+    }
+
+    val triggerSignOut: () -> Unit = {
+        scope.launch {
+            showSettingsSheet = false
+            pendingMfaTicket = null
+            loginError = null
+            DashboardRepository.logout(context)
         }
     }
 
@@ -277,6 +359,7 @@ private fun GarminDashboardApp(
 
     if (showSettingsSheet) {
         SettingsBottomSheet(
+            userEmail = stored?.config?.userEmail.orEmpty(),
             serverUrl = serverUrl,
             apiKey = apiKey,
             refreshMinutes = refreshMinutes,
@@ -291,6 +374,7 @@ private fun GarminDashboardApp(
             onWeeklyRunsGoalChange = { weeklyRunsGoal = it },
             onWeeklyStrengthGoalChange = { weeklyStrengthGoal = it },
             onSaveAndSync = triggerSaveAndSync,
+            onSignOut = triggerSignOut,
             onDismiss = { showSettingsSheet = false }
         )
     }
@@ -942,6 +1026,7 @@ private fun WidgetsTabContent(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsBottomSheet(
+    userEmail: String,
     serverUrl: String,
     apiKey: String,
     refreshMinutes: Int,
@@ -956,10 +1041,12 @@ private fun SettingsBottomSheet(
     onWeeklyRunsGoalChange: (Int) -> Unit,
     onWeeklyStrengthGoalChange: (Int) -> Unit,
     onSaveAndSync: () -> Unit,
+    onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalAppColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showAdvanced by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -975,21 +1062,32 @@ private fun SettingsBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Backend & Weekly Goals", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = onServerUrlChange,
-                label = { Text("Backend URL (e.g. https://your-app.fly.dev)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = onApiKeyChange,
-                label = { Text("API Key (X-API-Key)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Text("Settings & Weekly Goals", color = palette.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+
+            if (userEmail.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgTile)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("CONNECTED GARMIN ACCOUNT", color = palette.textMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(userEmail, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = onSignOut) {
+                        Text("Sign Out", color = palette.coral, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
+                    Text("Sign Out / Switch Account", color = palette.coral)
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Auto-sync:", color = palette.textSecondary, fontSize = 12.sp)
                 listOf(15, 30, 60).forEach { mins ->
@@ -1020,13 +1118,38 @@ private fun SettingsBottomSheet(
                     )
                 }
             }
+
+            TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                Text(
+                    if (showAdvanced) "Hide advanced server override" else "Advanced server override",
+                    color = palette.textMuted,
+                    fontSize = 12.sp
+                )
+            }
+            if (showAdvanced) {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = onServerUrlChange,
+                    label = { Text("Custom Backend URL (blank = default)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = onApiKeyChange,
+                    label = { Text("Legacy API Key (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Button(
                 onClick = onSaveAndSync,
-                enabled = !isSyncing && serverUrl.isNotBlank(),
+                enabled = !isSyncing,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = palette.cyan, contentColor = palette.onAccentButton)
             ) {
-                Text(if (isSyncing) "Syncing..." else "Save & Sync Live Now", fontWeight = FontWeight.Bold)
+                Text(if (isSyncing) "Syncing..." else "Save & Sync Now", fontWeight = FontWeight.Bold)
             }
             statusNote?.let { Text(it, color = palette.emerald, fontSize = 12.sp) }
             if (!lastError.isNullOrBlank()) {

@@ -6,6 +6,7 @@ backend/.venv/
 .env.*
 !.env.example
 .dashboard_cache.json
+.local_sessions.json
 
 # Garmin tokens & personal credentials (NEVER commit!)
 .garminconnect/
@@ -24,6 +25,7 @@ android/.idea/
 *.aab
 *.jks
 *.keystore
+release-signing.properties
 
 # OS / Editor
 .DS_Store

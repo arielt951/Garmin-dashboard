@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.garmin.pixeldashboard.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -16,10 +17,17 @@ private val Context.dashboardDataStore by preferencesDataStore(name = "garmin_da
 data class DashboardConfig(
     val serverUrl: String = "",
     val apiKey: String = "",
+    val sessionToken: String = "",
+    val userEmail: String = "",
     val refreshMinutes: Int = 30,
     val weeklyRunsGoal: Int = 2,
     val weeklyStrengthGoal: Int = 3
-)
+) {
+    fun effectiveServerUrl(): String =
+        serverUrl.trim().trimEnd('/').ifBlank { BuildConfig.DEFAULT_BACKEND_URL.trim().trimEnd('/') }
+
+    fun isSignedIn(): Boolean = sessionToken.isNotBlank() || apiKey.isNotBlank()
+}
 
 data class StoredState(
     val config: DashboardConfig = DashboardConfig(),
@@ -30,6 +38,8 @@ data class StoredState(
 object DashboardStore {
     private val KEY_SERVER_URL = stringPreferencesKey("server_url")
     private val KEY_API_KEY = stringPreferencesKey("api_key")
+    private val KEY_SESSION_TOKEN = stringPreferencesKey("session_token")
+    private val KEY_USER_EMAIL = stringPreferencesKey("user_email")
     private val KEY_REFRESH_MINUTES = intPreferencesKey("refresh_minutes")
     private val KEY_WEEKLY_RUNS_GOAL = intPreferencesKey("weekly_runs_goal")
     private val KEY_WEEKLY_STRENGTH_GOAL = intPreferencesKey("weekly_strength_goal")
@@ -52,6 +62,8 @@ object DashboardStore {
                 config = DashboardConfig(
                     serverUrl = prefs[KEY_SERVER_URL].orEmpty(),
                     apiKey = prefs[KEY_API_KEY].orEmpty(),
+                    sessionToken = prefs[KEY_SESSION_TOKEN].orEmpty(),
+                    userEmail = prefs[KEY_USER_EMAIL].orEmpty(),
                     refreshMinutes = prefs[KEY_REFRESH_MINUTES] ?: 30,
                     weeklyRunsGoal = prefs[KEY_WEEKLY_RUNS_GOAL] ?: 2,
                     weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3
@@ -78,6 +90,40 @@ object DashboardStore {
             prefs[KEY_REFRESH_MINUTES] = refreshMinutes.coerceIn(15, 180)
             prefs[KEY_WEEKLY_RUNS_GOAL] = weeklyRunsGoal.coerceIn(0, 14)
             prefs[KEY_WEEKLY_STRENGTH_GOAL] = weeklyStrengthGoal.coerceIn(0, 14)
+        }
+    }
+
+    suspend fun saveAuthSession(
+        context: Context,
+        sessionToken: String,
+        email: String,
+        customServerUrl: String? = null,
+        initialSnapshot: DashboardSnapshot? = null
+    ) {
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_SESSION_TOKEN] = sessionToken.trim()
+            prefs[KEY_USER_EMAIL] = email.trim()
+            if (customServerUrl != null) {
+                prefs[KEY_SERVER_URL] = customServerUrl.trim().trimEnd('/')
+            }
+            if (initialSnapshot != null) {
+                prefs[KEY_SNAPSHOT_JSON] = json.encodeToString(initialSnapshot)
+            }
+            prefs.remove(KEY_LAST_ERROR)
+        }
+    }
+
+    suspend fun clearSession(context: Context, errorMessage: String? = null) {
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs.remove(KEY_SESSION_TOKEN)
+            prefs.remove(KEY_USER_EMAIL)
+            prefs.remove(KEY_API_KEY)
+            prefs.remove(KEY_SNAPSHOT_JSON)
+            if (errorMessage != null) {
+                prefs[KEY_LAST_ERROR] = errorMessage
+            } else {
+                prefs.remove(KEY_LAST_ERROR)
+            }
         }
     }
 

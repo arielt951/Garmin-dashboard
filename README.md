@@ -80,7 +80,32 @@ Once connected, you can ask your AI assistant to inspect your training status, e
 
 The FastAPI service caches `GET /api/dashboard` for 15 minutes (`CACHE_TTL_SECONDS=900`) so your widgets load fast without hitting Garmin rate limits, while supporting `?force=true` (60s cooldown) for tap-to-refresh.
 
-### Option A — Run Locally on Your PC (Same Wi-Fi or Tailscale)
+### Option A — Deploy to Google Cloud Run + Firestore *(Recommended — \$0 Always Free + Multi-User for Friends)*
+
+Friends install one pre-wired APK and simply enter their **Garmin Email + Password** *(+ MFA code if enabled)*. Passwords are never stored — only Fernet-encrypted OAuth tokens per user in Firestore.
+
+```bash
+# 1. Enable APIs & create Always Free Firestore DB
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com
+gcloud firestore databases create --location=europe-west1 --type=firestore-native
+
+# 2. Deploy multi-user backend from backend/
+cd backend
+gcloud run deploy garmin-live-api \
+  --region=europe-west1 \
+  --source . \
+  --allow-unauthenticated \
+  --memory=512Mi --min-instances=0 --max-instances=3 \
+  --set-env-vars="USE_FIRESTORE=true,TOKEN_ENCRYPTION_KEY=<64-char-random-secret>,CACHE_TTL_SECONDS=900"
+```
+
+Then build the compact signed Release APK with your Cloud Run URL pre-wired so friends never enter a URL:
+```bash
+cd android
+./gradlew assembleRelease -PDEFAULT_BACKEND_URL="https://<your-cloud-run-url>"
+```
+
+### Option B — Run Locally on Your PC (Same Wi-Fi or Tailscale)
 
 ```bash
 cd backend
@@ -103,7 +128,7 @@ cd backend
 
 Optionally create `backend/.env` from `backend/.env.example` to require an `X-API-Key` header (`DASHBOARD_API_KEY=...`).
 
-### Option B — Deploy to the Cloud on Fly.io (Works Anywhere on Cellular)
+### Option C — Deploy Single-User to Fly.io (with Persistent Volume)
 
 1. Install `flyctl` and sign in (`fly auth login`).
 2. Edit `backend/fly.toml` and set `app = "<your-unique-app-name>"`.

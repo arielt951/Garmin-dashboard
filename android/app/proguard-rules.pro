@@ -1,5 +1,5 @@
 # Keep Kotlinx Serialization models
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -14,3 +14,15 @@
 -keepclasseswithmembers class com.garmin.pixeldashboard.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Keep Glance widgets, callbacks, and WorkManager workers
+-keep class com.garmin.pixeldashboard.widget.** { *; }
+-keep class com.garmin.pixeldashboard.worker.** { *; }
+
+# OkHttp
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

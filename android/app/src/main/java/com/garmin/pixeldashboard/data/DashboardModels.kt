@@ -216,6 +216,31 @@ data class DashboardSnapshot(
 }
 
 @Serializable
+data class LoginRequest(
+    val email: String,
+    val password: String,
+    val tz: String? = null
+)
+
+@Serializable
+data class MfaRequest(
+    @SerialName("mfa_ticket") val mfaTicket: String,
+    val code: String,
+    val tz: String? = null
+)
+
+@Serializable
+data class AuthResponse(
+    val status: String = "",
+    @SerialName("session_token") val sessionToken: String? = null,
+    @SerialName("mfa_ticket") val mfaTicket: String? = null,
+    val email: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
+    val dashboard: DashboardSnapshot? = null,
+    val detail: String? = null
+)
+
+@Serializable
 data class AiSummaryData(
     @SerialName("run_status") val runStatus: String = "easy",
     @SerialName("strength_status") val strengthStatus: String = "light",
