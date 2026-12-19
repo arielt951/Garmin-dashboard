@@ -32,6 +32,8 @@ data class DashboardConfig(
 data class StoredState(
     val config: DashboardConfig = DashboardConfig(),
     val snapshot: DashboardSnapshot? = null,
+    val coachPlan: CoachPlan? = null,
+    val trainingProfile: TrainingProfile? = null,
     val lastError: String? = null
 )
 
@@ -44,6 +46,8 @@ object DashboardStore {
     private val KEY_WEEKLY_RUNS_GOAL = intPreferencesKey("weekly_runs_goal")
     private val KEY_WEEKLY_STRENGTH_GOAL = intPreferencesKey("weekly_strength_goal")
     private val KEY_SNAPSHOT_JSON = stringPreferencesKey("snapshot_json")
+    private val KEY_COACH_PLAN_JSON = stringPreferencesKey("coach_plan_json")
+    private val KEY_TRAINING_PROFILE_JSON = stringPreferencesKey("training_profile_json")
     private val KEY_LAST_ERROR = stringPreferencesKey("last_error")
 
     val json = Json {
@@ -58,6 +62,12 @@ object DashboardStore {
             val parsed = raw?.let {
                 runCatching { json.decodeFromString<DashboardSnapshot>(it) }.getOrNull()
             }
+            val parsedCoach = prefs[KEY_COACH_PLAN_JSON]?.let {
+                runCatching { json.decodeFromString<CoachPlan>(it) }.getOrNull()
+            }
+            val parsedProfile = prefs[KEY_TRAINING_PROFILE_JSON]?.let {
+                runCatching { json.decodeFromString<TrainingProfile>(it) }.getOrNull()
+            } ?: parsedCoach?.trainingProfile
             StoredState(
                 config = DashboardConfig(
                     serverUrl = prefs[KEY_SERVER_URL].orEmpty(),
@@ -69,6 +79,8 @@ object DashboardStore {
                     weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3
                 ),
                 snapshot = parsed,
+                coachPlan = parsedCoach,
+                trainingProfile = parsedProfile,
                 lastError = prefs[KEY_LAST_ERROR]
             )
         }
@@ -119,6 +131,8 @@ object DashboardStore {
             prefs.remove(KEY_USER_EMAIL)
             prefs.remove(KEY_API_KEY)
             prefs.remove(KEY_SNAPSHOT_JSON)
+            prefs.remove(KEY_COACH_PLAN_JSON)
+            prefs.remove(KEY_TRAINING_PROFILE_JSON)
             if (errorMessage != null) {
                 prefs[KEY_LAST_ERROR] = errorMessage
             } else {
@@ -132,6 +146,24 @@ object DashboardStore {
         context.applicationContext.dashboardDataStore.edit { prefs ->
             prefs[KEY_SNAPSHOT_JSON] = encoded
             prefs.remove(KEY_LAST_ERROR)
+        }
+    }
+
+    suspend fun saveCoachPlan(context: Context, plan: CoachPlan) {
+        val encodedPlan = json.encodeToString(plan)
+        val encodedProfile = json.encodeToString(plan.trainingProfile)
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_COACH_PLAN_JSON] = encodedPlan
+            prefs[KEY_TRAINING_PROFILE_JSON] = encodedProfile
+        }
+    }
+
+    suspend fun saveTrainingProfile(context: Context, profile: TrainingProfile) {
+        val encodedProfile = json.encodeToString(profile)
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_TRAINING_PROFILE_JSON] = encodedProfile
+            prefs[KEY_WEEKLY_RUNS_GOAL] = profile.weeklyRunsGoal.coerceIn(1, 7)
+            prefs[KEY_WEEKLY_STRENGTH_GOAL] = profile.weeklyStrengthGoal.coerceIn(1, 7)
         }
     }
 

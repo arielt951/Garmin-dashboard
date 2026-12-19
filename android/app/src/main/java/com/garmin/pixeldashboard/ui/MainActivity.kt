@@ -80,11 +80,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garmin.pixeldashboard.BuildConfig
+import com.garmin.pixeldashboard.data.CoachPlan
 import com.garmin.pixeldashboard.data.DashboardRepository
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.DashboardStore
 import com.garmin.pixeldashboard.data.LoadBand
 import com.garmin.pixeldashboard.data.LoginOutcome
+import com.garmin.pixeldashboard.data.PushWorkoutResponse
+import com.garmin.pixeldashboard.data.TrainingProfile
+import com.garmin.pixeldashboard.data.TrainingProfileUpdateRequest
 import com.garmin.pixeldashboard.widget.DarkAppColors
 import com.garmin.pixeldashboard.widget.DeepLinks
 import com.garmin.pixeldashboard.widget.GarminCompactWidgetReceiver
@@ -169,6 +173,13 @@ private fun GarminDashboardApp(
     var statusNote by remember { mutableStateOf<String?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var isLoadingCoach by remember { mutableStateOf(false) }
+    var coachError by remember { mutableStateOf<String?>(null) }
+    var showGoalSheet by remember { mutableStateOf(false) }
+    var isSavingGoal by remember { mutableStateOf(false) }
+    var pushingType by remember { mutableStateOf<String?>(null) }
+    var pushedRun by remember { mutableStateOf<PushWorkoutResponse?>(null) }
+    var pushedStrength by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var loginLoading by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
     var pendingMfaTicket by remember { mutableStateOf<String?>(null) }
@@ -295,6 +306,70 @@ private fun GarminDashboardApp(
         }
     }
 
+    val triggerCoachRefresh: (Boolean) -> Unit = { force ->
+        scope.launch {
+            isLoadingCoach = true
+            coachError = null
+            val res = DashboardRepository.fetchCoachPlan(context, force = force)
+            res.onSuccess {
+                if (force) {
+                    pushedRun = null
+                    pushedStrength = null
+                }
+            }.onFailure { ex ->
+                coachError = ex.message ?: "Could not load Coach plan"
+            }
+            isLoadingCoach = false
+        }
+    }
+
+    val triggerSaveGoal: (TrainingProfileUpdateRequest) -> Unit = { req ->
+        scope.launch {
+            isSavingGoal = true
+            coachError = null
+            val saveRes = DashboardRepository.updateTrainingProfile(context, req)
+            saveRes.onSuccess { updated ->
+                weeklyRunsGoal = updated.weeklyRunsGoal
+                weeklyStrengthGoal = updated.weeklyStrengthGoal
+                showGoalSheet = false
+                pushedRun = null
+                pushedStrength = null
+                isLoadingCoach = true
+                DashboardRepository.fetchCoachPlan(context, force = true).onFailure { ex ->
+                    coachError = ex.message ?: "Saved goal, but plan refresh failed"
+                }
+                isLoadingCoach = false
+            }.onFailure { ex ->
+                coachError = ex.message ?: "Could not save training goal"
+            }
+            isSavingGoal = false
+        }
+    }
+
+    val triggerPushWorkout: (String) -> Unit = { workoutType ->
+        scope.launch {
+            pushingType = workoutType
+            coachError = null
+            val res = DashboardRepository.pushWorkoutToGarmin(context, workoutType)
+            res.onSuccess { response ->
+                if (workoutType == "run") pushedRun = response else pushedStrength = response
+                statusNote = if (response.scheduled)
+                    "Sent '${response.workoutName}' to Garmin (${response.scheduledDate ?: "Today"})."
+                else
+                    "Uploaded '${response.workoutName}' to Garmin Connect."
+            }.onFailure { ex ->
+                coachError = ex.message ?: "Garmin upload failed"
+            }
+            pushingType = null
+        }
+    }
+
+    LaunchedEffect(selectedTab, stored?.config?.sessionToken, stored?.coachPlan?.generatedAt) {
+        if (selectedTab == 1 && stored?.config?.isSignedIn() == true && stored?.coachPlan == null && !isLoadingCoach) {
+            triggerCoachRefresh(false)
+        }
+    }
+
     val triggerSaveAndSync: () -> Unit = {
         scope.launch {
             isSyncing = true
@@ -342,8 +417,15 @@ private fun GarminDashboardApp(
 
     DashboardScaffold(
         snapshot = snapshot,
+        coachPlan = stored?.coachPlan,
+        trainingProfile = stored?.trainingProfile,
         isLive = isLive,
         isSyncing = isSyncing,
+        isLoadingCoach = isLoadingCoach,
+        coachError = coachError,
+        pushingType = pushingType,
+        pushedRun = pushedRun,
+        pushedStrength = pushedStrength,
         lastError = stored?.lastError,
         statusNote = statusNote,
         selectedTab = selectedTab,
@@ -351,11 +433,28 @@ private fun GarminDashboardApp(
         weeklyStrengthGoal = weeklyStrengthGoal,
         onSelectTab = { selectedTab = it },
         onOpenSettings = { showSettingsSheet = true },
-        onManualRefresh = triggerManualRefresh,
+        onManualRefresh = {
+            if (selectedTab == 1) triggerCoachRefresh(true) else triggerManualRefresh()
+        },
+        onRefreshCoach = triggerCoachRefresh,
+        onEditGoal = { showGoalSheet = true },
+        onPushWorkout = triggerPushWorkout,
         onOpenSection = { onSelectSection(it) },
         onOpenGarminUrl = openGarminUrl,
         onPinWidget = pinWidget
     )
+
+    if (showGoalSheet) {
+        TrainingGoalSheet(
+            currentProfile = stored?.coachPlan?.trainingProfile ?: stored?.trainingProfile ?: TrainingProfile(
+                weeklyRunsGoal = weeklyRunsGoal,
+                weeklyStrengthGoal = weeklyStrengthGoal
+            ),
+            isSaving = isSavingGoal,
+            onSave = triggerSaveGoal,
+            onDismiss = { showGoalSheet = false }
+        )
+    }
 
     if (showSettingsSheet) {
         SettingsBottomSheet(
@@ -395,8 +494,15 @@ private fun GarminDashboardApp(
 @Composable
 fun DashboardScaffold(
     snapshot: DashboardSnapshot,
+    coachPlan: CoachPlan?,
+    trainingProfile: TrainingProfile?,
     isLive: Boolean,
     isSyncing: Boolean,
+    isLoadingCoach: Boolean,
+    coachError: String?,
+    pushingType: String?,
+    pushedRun: PushWorkoutResponse?,
+    pushedStrength: PushWorkoutResponse?,
     lastError: String?,
     statusNote: String?,
     selectedTab: Int,
@@ -405,6 +511,9 @@ fun DashboardScaffold(
     onSelectTab: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     onManualRefresh: () -> Unit,
+    onRefreshCoach: (Boolean) -> Unit,
+    onEditGoal: () -> Unit,
+    onPushWorkout: (String) -> Unit,
     onOpenSection: (String) -> Unit,
     onOpenGarminUrl: (String) -> Unit,
     onPinWidget: (Class<*>) -> Unit
@@ -436,15 +545,16 @@ fun DashboardScaffold(
                         fontSize = 12.sp
                     )
                 }
+                val activeBusy = if (selectedTab == 1) isLoadingCoach else isSyncing
                 IconButton(
                     onClick = onManualRefresh,
-                    enabled = !isSyncing,
+                    enabled = !activeBusy,
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(palette.bgTile)
                 ) {
-                    if (isSyncing) {
+                    if (activeBusy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -487,12 +597,18 @@ fun DashboardScaffold(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { onSelectTab(1) },
-                    icon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = "Workouts") },
-                    label = { Text("Workouts") }
+                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "Coach") },
+                    label = { Text("Coach") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { onSelectTab(2) },
+                    icon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = "Workouts") },
+                    label = { Text("Workouts") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { onSelectTab(3) },
                     icon = { Icon(Icons.Rounded.Widgets, contentDescription = "Widgets") },
                     label = { Text("Widgets") }
                 )
@@ -500,7 +616,7 @@ fun DashboardScaffold(
         }
     ) { innerPadding ->
         PullToRefreshBox(
-            isRefreshing = isSyncing,
+            isRefreshing = if (selectedTab == 1) isLoadingCoach else isSyncing,
             onRefresh = onManualRefresh,
             modifier = Modifier
                 .fillMaxSize()
@@ -550,7 +666,20 @@ fun DashboardScaffold(
                         onOpenSection = onOpenSection,
                         onOpenGarminUrl = onOpenGarminUrl
                     )
-                    1 -> WorkoutsTabContent(
+                    1 -> CoachTabContent(
+                        coachPlan = coachPlan,
+                        trainingProfile = trainingProfile,
+                        isLoadingPlan = isLoadingCoach,
+                        coachError = coachError,
+                        pushingType = pushingType,
+                        pushedRun = pushedRun,
+                        pushedStrength = pushedStrength,
+                        onRefreshPlan = onRefreshCoach,
+                        onEditGoal = onEditGoal,
+                        onPushWorkout = onPushWorkout,
+                        onOpenGarminUrl = onOpenGarminUrl
+                    )
+                    2 -> WorkoutsTabContent(
                         snapshot = snapshot,
                         onOpenSection = onOpenSection,
                         onOpenGarminUrl = onOpenGarminUrl
@@ -1300,8 +1429,15 @@ fun DashboardScreenPreview() {
     GarminTheme {
         DashboardScaffold(
             snapshot = DashboardSnapshot.samplePlaceholder(),
+            coachPlan = null,
+            trainingProfile = TrainingProfile(),
             isLive = true,
             isSyncing = false,
+            isLoadingCoach = false,
+            coachError = null,
+            pushingType = null,
+            pushedRun = null,
+            pushedStrength = null,
             lastError = null,
             statusNote = null,
             selectedTab = 0,
@@ -1310,6 +1446,9 @@ fun DashboardScreenPreview() {
             onSelectTab = {},
             onOpenSettings = {},
             onManualRefresh = {},
+            onRefreshCoach = {},
+            onEditGoal = {},
+            onPushWorkout = {},
             onOpenSection = {},
             onOpenGarminUrl = {},
             onPinWidget = {}
