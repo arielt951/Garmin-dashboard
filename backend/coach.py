@@ -462,10 +462,70 @@ def _pick_recommended_modality(
     return "run"
 
 
+def _compute_next_run_window(
+    dashboard: Dict[str, Any],
+    history: Dict[str, Any],
+    now_dt: datetime,
+) -> Tuple[str, str]:
+    """Compute a realistic next run time window & ISO date from current hour, recovery, and recent sessions."""
+    rdy = (dashboard.get("readiness") or {}).get("score")
+    recov_h = (dashboard.get("readiness") or {}).get("recovery_hours")
+    ai = dashboard.get("ai_summary") or {}
+    run_verdict = (ai.get("run_status") or "go").lower()
+    today = now_dt.date()
+
+    # Check if user already ran today
+    recent_runs = history.get("recent_runs") or []
+    ran_today = bool(recent_runs and recent_runs[0].get("date") == today.isoformat())
+    last_run_hard = bool(recent_runs and (recent_runs[0].get("aerobic_te") or 0) >= 3.5)
+
+    # Determine minimum delay in hours before next quality/steady run
+    delay_hours = 0.0
+    if run_verdict == "rest" or (isinstance(recov_h, (int, float)) and recov_h >= 30):
+        delay_hours = max(24.0, min(42.0, float(recov_h or 28.0) * 0.75))
+    elif ran_today:
+        delay_hours = 24.0 if last_run_hard else 18.0
+    elif isinstance(recov_h, (int, float)) and recov_h >= 16:
+        delay_hours = max(12.0, float(recov_h) * 0.6)
+    elif isinstance(rdy, (int, float)) and rdy < 35:
+        delay_hours = 16.0
+
+    target_dt = now_dt + timedelta(hours=delay_hours)
+
+    # Snap to sensible human running windows (avoid late night / 2 AM suggestions)
+    if target_dt.hour >= 20:
+        target_date = target_dt.date() + timedelta(days=1)
+        slot = "Morning (07:00–09:00)"
+    elif target_dt.hour < 6:
+        target_date = target_dt.date()
+        slot = "Morning (07:00–09:00)"
+    elif target_dt.hour < 11:
+        target_date = target_dt.date()
+        slot = "Morning (07:00–10:00)" if target_date != today else "This Morning (now–11:00)"
+    elif target_dt.hour < 16:
+        target_date = target_dt.date()
+        slot = "Late Afternoon (16:30–18:30)"
+    else:
+        target_date = target_dt.date()
+        slot = "Evening (17:30–19:30)"
+
+    days_diff = (target_date - today).days
+    day_abbr = target_date.strftime("%a")
+    if days_diff <= 0:
+        day_prefix = "Today"
+    elif days_diff == 1:
+        day_prefix = f"Tomorrow ({day_abbr})"
+    else:
+        day_prefix = target_date.strftime("%a %b %d")
+
+    return f"{day_prefix} · {slot}", target_date.isoformat()
+
+
 def _build_fallback_plan(
     dashboard: Dict[str, Any],
     profile: Dict[str, Any],
     history: Dict[str, Any],
+    now_dt: datetime,
 ) -> Dict[str, Any]:
     """Structured hybrid athlete fallback coach when Gemini is unavailable."""
     rdy = (dashboard.get("readiness") or {}).get("score")
@@ -485,6 +545,7 @@ def _build_fallback_plan(
     phase_label = profile["phase_label"]
     style = profile["strength_style"]
     recommended_today = _pick_recommended_modality(dashboard, profile, history)
+    next_run_time, next_run_date = _compute_next_run_window(dashboard, history, now_dt)
 
     # Pace derivations from Garmin Lactate Threshold pace
     easy_lo = _fmt_pace(lt_sec + 55)
@@ -692,6 +753,10 @@ def _build_fallback_plan(
                 },
             ],
         }
+
+    # Attach suggested next run window to every fallback run workout variant
+    run_workout["next_run_time"] = next_run_time
+    run_workout["next_run_date"] = next_run_date
 
     # --- Build Strength Workout (RX Performance Build RX vs Nick Bare Hybrid Athlete) ---
     last_focus = history.get("last_strength_focus", "unknown")
@@ -945,10 +1010,18 @@ def _sanitize_plan(raw: Dict[str, Any], fallback: Dict[str, Any], profile: Dict[
         if not steps:
             run_workout = fallback["run_workout"]
         else:
+            raw_nrd = str(rw.get("next_run_date") or "").strip()[:10]
+            try:
+                date.fromisoformat(raw_nrd)
+                valid_nrd = raw_nrd
+            except ValueError:
+                valid_nrd = fallback["run_workout"]["next_run_date"]
             run_workout = {
                 "title": str(rw.get("title") or fallback["run_workout"]["title"])[:80],
                 "category": str(rw.get("category") or "easy_z2").lower()[:24],
                 "phase_label": str(rw.get("phase_label") or profile["phase_label"])[:60],
+                "next_run_time": str(rw.get("next_run_time") or fallback["run_workout"]["next_run_time"])[:64],
+                "next_run_date": valid_nrd,
                 "duration_minutes": max(10, min(240, int(rw.get("duration_minutes") or 40))),
                 "estimated_distance_km": round(float(rw.get("estimated_distance_km") or 6.0), 1),
                 "target_pace": str(rw.get("target_pace") or fallback["run_workout"]["target_pace"])[:32],
@@ -1028,7 +1101,9 @@ def generate_coach_plan(
     today = now_dt.date()
     profile = normalize_training_profile(profile_raw, today=today)
     history = collect_recent_history(client, dashboard, today)
-    fallback = _build_fallback_plan(dashboard, profile, history)
+    fallback = _build_fallback_plan(dashboard, profile, history, now_dt)
+    suggested_nrt = fallback["run_workout"]["next_run_time"]
+    suggested_nrd = fallback["run_workout"]["next_run_date"]
 
     style_desc = (
         "RX Performance Build RX Strength format: structured blocks labeled 'A. Primer & Mobility', "
@@ -1050,6 +1125,8 @@ def generate_coach_plan(
 
     context_brief = {
         "today": today.isoformat(),
+        "current_local_time": now_dt.strftime("%A %Y-%m-%d %H:%M"),
+        "baseline_next_run_window": {"time": suggested_nrt, "date": suggested_nrd},
         "training_profile": profile,
         "readiness": {
             "score": (dashboard.get("readiness") or {}).get("score"),
@@ -1081,6 +1158,8 @@ def generate_coach_plan(
             "title": "short workout name",
             "category": "easy_z2 | tempo | intervals | long_run | recovery",
             "phase_label": profile["phase_label"],
+            "next_run_time": suggested_nrt,
+            "next_run_date": suggested_nrd,
             "duration_minutes": 45,
             "estimated_distance_km": 8.0,
             "target_pace": "5:10–5:25 /km",
@@ -1134,7 +1213,8 @@ def generate_coach_plan(
         f"Strength format required: {style_desc}\n"
         f"Rules:\n"
         f"1. Calibrate running pace directly from the athlete's Garmin LT pace & HR, race goal ({profile['goal_label']}, "
-        f"{profile['weeks_to_race']} weeks out, target time '{profile['target_time'] or 'auto'}'), and Load Focus gaps.\n"
+        f"{profile['weeks_to_race']} weeks out, target time '{profile['target_time'] or 'auto'}'), and Load Focus gaps. "
+        f"Also suggest the ideal next_run_time (human-readable day + time window, e.g. '{suggested_nrt}') and matching next_run_date ('YYYY-MM-DD') based on current local time ({now_dt.strftime('%A %H:%M')}), recovery_hours, and last run.\n"
         f"2. Rotate strength muscle focus away from their last strength session ({history['last_strength_focus']}), "
         f"and reduce volume/RPE or favor Upper Body if recovery_hours >= 24 or they ran hard recently.\n"
         f"3. Every run step must specify either duration_minutes OR distance_meters (never both null), and if it is a repeated interval set repeats > 1 with rest_seconds.\n"

@@ -1559,7 +1559,8 @@ def push_coach_workout(
 
     effective_tz = (tz or x_timezone or "").strip() or None
     now_dt = _now_local(effective_tz)
-    schedule_date = (req.schedule_date or now_dt.date().isoformat()).strip()[:10]
+    explicit_date = (req.schedule_date or "").strip()[:10]
+    today_iso = now_dt.date().isoformat()
     bearer = _extract_bearer(authorization)
 
     if bearer:
@@ -1574,6 +1575,12 @@ def push_coach_workout(
             workout_data = cached_plan.get("run_workout" if wtype == "run" else "strength_workout")
         if not isinstance(workout_data, dict):
             raise HTTPException(status_code=400, detail="Generate a coach plan first before pushing to Garmin.")
+
+        schedule_date = (
+            explicit_date
+            or (str(workout_data.get("next_run_date") or "").strip()[:10] if wtype == "run" else "")
+            or today_iso
+        )
 
         try:
             user_client = _client_from_tokens_json(session["tokens_json"])
@@ -1607,6 +1614,12 @@ def push_coach_workout(
         workout_data = _cached_coach_plan.get("run_workout" if wtype == "run" else "strength_workout")
     if not isinstance(workout_data, dict):
         raise HTTPException(status_code=400, detail="Generate a coach plan first before pushing to Garmin.")
+
+    schedule_date = (
+        explicit_date
+        or (str(workout_data.get("next_run_date") or "").strip()[:10] if wtype == "run" else "")
+        or today_iso
+    )
 
     client = _init_garmin_client()
     return (

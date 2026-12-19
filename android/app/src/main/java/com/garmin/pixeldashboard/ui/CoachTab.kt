@@ -19,12 +19,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
@@ -323,7 +324,7 @@ fun CoachTabContent(
             accent = palette.cyan,
             icon = {
                 Icon(
-                    imageVector = Icons.Rounded.DirectionsRun,
+                    imageVector = Icons.AutoMirrored.Rounded.DirectionsRun,
                     contentDescription = null,
                     tint = if (selectedModality == 0) palette.cyan else palette.textMuted,
                     modifier = Modifier.size(18.dp)
@@ -462,6 +463,40 @@ private fun SuggestedRunCard(
                 )
             }
 
+            // Suggested Next Run Time Window Banner
+            if (workout.nextRunTime.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.cyan.copy(alpha = 0.14f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = palette.cyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "SUGGESTED NEXT RUN TIME",
+                            color = palette.textMuted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = workout.nextRunTime,
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             // Key Run Targets Row
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 WorkoutStatBox("Duration", "${workout.durationMinutes} min", palette.textPrimary, Modifier.weight(1f))
@@ -523,8 +558,11 @@ private fun SuggestedRunCard(
                 }
             }
 
+            val pushLabel = workout.nextRunDate?.takeIf { it.isNotBlank() }?.let { d ->
+                "Send Run to Garmin Watch ($d)"
+            } ?: "Send Run to Garmin Watch"
             PushToGarminAction(
-                buttonText = "Send Run to Garmin Watch",
+                buttonText = pushLabel,
                 accentColor = palette.cyan,
                 isPushing = isPushing,
                 pushedResult = pushedResult,

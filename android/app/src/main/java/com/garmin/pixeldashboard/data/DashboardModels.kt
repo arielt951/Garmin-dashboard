@@ -589,6 +589,8 @@ data class SuggestedRunWorkout(
     val title: String = "Aerobic Base Run",
     val category: String = "easy_z2",
     @SerialName("phase_label") val phaseLabel: String = "",
+    @SerialName("next_run_time") val nextRunTime: String = "",
+    @SerialName("next_run_date") val nextRunDate: String? = null,
     @SerialName("duration_minutes") val durationMinutes: Int = 40,
     @SerialName("estimated_distance_km") val estimatedDistanceKm: Double = 7.0,
     @SerialName("target_pace") val targetPace: String = "",
