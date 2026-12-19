@@ -229,4 +229,144 @@ object DashboardRepository {
         runCatching { GarminFullWidget().updateAll(context) }
         runCatching { GarminCompactWidget().updateAll(context) }
     }
+
+    private fun Request.Builder.withAuthHeaders(config: DashboardConfig): Request.Builder {
+        addHeader("X-Timezone", localTzId())
+        if (config.sessionToken.isNotBlank()) {
+            addHeader("Authorization", "Bearer ${config.sessionToken}")
+        } else if (config.apiKey.isNotBlank()) {
+            addHeader("X-API-Key", config.apiKey)
+        }
+        return this
+    }
+
+    suspend fun fetchCoachPlan(
+        context: Context,
+        force: Boolean = false
+    ): Result<CoachPlan> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val url = if (force) "$baseUrl/api/coach/plan?force=true" else "$baseUrl/api/coach/plan"
+        val req = Request.Builder()
+            .url(url)
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                if (!resp.isSuccessful) {
+                    error("Coach API HTTP ${resp.code}: ${body.take(140)}")
+                }
+                DashboardStore.json.decodeFromString<CoachPlan>(body)
+            }
+        }.onSuccess { plan ->
+            DashboardStore.saveCoachPlan(context, plan)
+        }
+    }
+
+    suspend fun refineCoachPlan(
+        context: Context,
+        feedback: String,
+        target: String = "both"
+    ): Result<CoachPlan> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val payload = DashboardStore.json.encodeToString(
+            RefineCoachRequest(feedback = feedback.trim(), target = target)
+        )
+        val req = Request.Builder()
+            .url("$baseUrl/api/coach/refine")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                if (!resp.isSuccessful) {
+                    error("Refine failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                DashboardStore.json.decodeFromString<CoachPlan>(body)
+            }
+        }.onSuccess { plan ->
+            DashboardStore.saveCoachPlan(context, plan)
+        }
+    }
+
+    suspend fun updateTrainingProfile(
+        context: Context,
+        update: TrainingProfileUpdateRequest
+    ): Result<TrainingProfile> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val payload = DashboardStore.json.encodeToString(update)
+        val req = Request.Builder()
+            .url("$baseUrl/api/training-profile")
+            .withAuthHeaders(state.config)
+            .put(payload.toRequestBody(JSON_MEDIA))
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("Profile update failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                DashboardStore.json.decodeFromString<TrainingProfile>(body)
+            }
+        }.onSuccess { profile ->
+            DashboardStore.saveTrainingProfile(context, profile)
+        }
+    }
+
+    suspend fun pushWorkoutToGarmin(
+        context: Context,
+        workoutType: String
+    ): Result<PushWorkoutResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val payload = DashboardStore.json.encodeToString(
+            PushWorkoutRequest(workoutType = workoutType)
+        )
+        val req = Request.Builder()
+            .url("$baseUrl/api/coach/push-workout")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<PushWorkoutResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Upload failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected Garmin upload response.")
+            }
+        }
+    }
 }

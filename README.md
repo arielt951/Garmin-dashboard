@@ -22,6 +22,9 @@ No coding, no computer, and no server setup required:
    - *(Optional)* Tap **⚙ (top-right)** to set your **Auto-sync** interval (`15m / 30m / 60m`) and your weekly **Runs / Strength** goals.
 
 ### Interactive Widget & App Shortcuts
+- **✦ AI Workout Coach Tab:** Daily AI-powered **Running** & **Strength** workout suggestions based on your last 10 days of Garmin sessions, live readiness/ACWR/Load Focus, and your saved **race goal** *(e.g. Half Marathon in 10 weeks, with automatic Base → Build → Peak → Taper periodization)*.
+  - **Strength Formats:** Choose between **Functional Strength (A–E)** (`A. Primer → B. Primary Lift → C. Superset → D. Accessories → E. Optional Finisher`) or **Hybrid Athlete Strength** (`Progressive compounds @ 1–2 RIR + hypertrophy supersets + runner prehab & carries`).
+  - **Send to Garmin Watch:** 1-tap upload & calendar scheduling to **Garmin Connect** for both Run (with pace/HR zone targets) and Strength (Garmin-verified exercise blocks) workouts.
 - **✦ AI Coach Summary:** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary grounded in your recovery, ACWR, Body Battery, and recent workouts.
 - **Tap Readiness ring or AI Coach** → Readiness score, contributing factor % bars (Recovery, ACWR, Sleep, HRV, Stress), and overnight Sleep/HRV details.
 - **Tap VO2 Max ring** → VO2 Max trend (`↑/→/↓`), Lactate Threshold pace & HR, Running FTP, Endurance & Hill scores, Fitness Age, and **5K / 10K / Half / Marathon** race predictions.
@@ -152,7 +155,7 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 
 ## Security & Privacy
 - **No passwords stored:** Multi-user login authenticates with Garmin once, discards the password, and stores only **Fernet-encrypted** OAuth tokens in Firestore keyed by a SHA-256 hash of the user's Bearer session token.
-- **Read-only Garmin API:** The backend only reads stats/activities and cannot modify your Garmin account.
+- **Explicit Garmin Writes Only:** Background dashboard syncs are read-only; workouts are only uploaded/scheduled to Garmin Connect when you explicitly tap **Send to Garmin Watch** in the **Coach** tab.
 - **Zero secrets in Git:** `.gitignore` excludes `.env`, `.garminconnect*`, `*garmin_tokens*`, `.local_sessions.json`, `*.jks`, `release-signing.properties`, and `*.apk`.
 
 ---

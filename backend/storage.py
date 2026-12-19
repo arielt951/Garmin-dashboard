@@ -158,6 +158,58 @@ class SessionStore:
                 all_data[doc_id].update(patch)
                 self._write_local_all(all_data)
 
+    def save_training_profile(
+        self,
+        session_token: str,
+        profile: Dict[str, Any],
+    ) -> None:
+        doc_id = hash_session_token(session_token)
+        patch: Dict[str, Any] = {
+            "training_profile": profile,
+            "cached_coach_plan": None,
+            "coach_cached_at": 0.0,
+            "updated_at": time.time(),
+        }
+        if self._use_firestore and self._firestore_client is not None:
+            self._firestore_client.collection(self._collection_name).document(doc_id).set(
+                patch, merge=True
+            )
+            return
+
+        with self._lock:
+            all_data = self._read_local_all()
+            if doc_id in all_data:
+                all_data[doc_id].update(patch)
+                self._write_local_all(all_data)
+
+    def save_coach_plan(
+        self,
+        session_token: str,
+        coach_plan: Dict[str, Any],
+        generated_at: float,
+        tokens_json_str: Optional[str] = None,
+    ) -> None:
+        doc_id = hash_session_token(session_token)
+        patch: Dict[str, Any] = {
+            "cached_coach_plan": coach_plan,
+            "coach_cached_at": float(generated_at),
+            "updated_at": time.time(),
+        }
+        if tokens_json_str:
+            patch["encrypted_tokens"] = self.encrypt_tokens(tokens_json_str)
+
+        if self._use_firestore and self._firestore_client is not None:
+            self._firestore_client.collection(self._collection_name).document(doc_id).set(
+                patch, merge=True
+            )
+            return
+
+        with self._lock:
+            all_data = self._read_local_all()
+            if doc_id in all_data:
+                all_data[doc_id].update(patch)
+                self._write_local_all(all_data)
+
     def delete_session(self, session_token: str) -> None:
         doc_id = hash_session_token(session_token)
         if self._use_firestore and self._firestore_client is not None:

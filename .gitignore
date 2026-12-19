@@ -7,6 +7,7 @@ backend/.venv/
 !.env.example
 .dashboard_cache.json
 .local_sessions.json
+.training_profile.json
 
 # Garmin tokens & personal credentials (NEVER commit!)
 .garminconnect/
@@ -16,6 +17,7 @@ backend/.venv/
 
 # Android / Gradle
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties

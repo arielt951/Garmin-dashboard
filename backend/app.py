@@ -22,6 +22,14 @@ from garminconnect import Garmin
 from garminconnect.exceptions import GarminConnectAuthenticationError
 from pydantic import BaseModel
 
+from coach import (
+    default_training_profile,
+    generate_coach_plan,
+    normalize_training_profile,
+    push_run_workout_to_garmin,
+    push_strength_workout_to_garmin,
+    refine_coach_plan,
+)
 from storage import SessionStore
 
 load_dotenv()
@@ -30,10 +38,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("garmin-dashboard")
 
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min default
+COACH_CACHE_TTL_SECONDS = int(os.getenv("COACH_CACHE_TTL_SECONDS", "14400"))  # 4h default
 FORCE_MIN_INTERVAL_SECONDS = int(os.getenv("FORCE_MIN_INTERVAL_SECONDS", "60"))
 API_KEY = os.getenv("DASHBOARD_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
 DISPLAY_TZ = os.getenv("DISPLAY_TZ", "").strip()
 WEEK_START_DAY = os.getenv("WEEK_START_DAY", "sunday").strip().lower()  # sunday or monday
 GARMIN_TOKENS_DIR = os.getenv("GARMIN_TOKENS_DIR", str(Path.home() / ".garminconnect"))
@@ -42,12 +51,13 @@ GARMIN_TOKENS_B64_FILE = os.getenv(
     "GARMIN_TOKENS_B64_FILE", str(Path.home() / ".garminconnect_base64")
 )
 CACHE_FILE = Path(os.getenv("CACHE_FILE", str(Path(__file__).parent / ".dashboard_cache.json")))
+PROFILE_FILE = Path(os.getenv("PROFILE_FILE", str(Path(__file__).parent / ".training_profile.json")))
 
-app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.0.0")
+app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT"],
     allow_headers=["*"],
 )
 
@@ -57,6 +67,8 @@ _mfa_lock = threading.Lock()
 _garmin_client: Optional[Garmin] = None
 _cached_payload: Optional[Dict[str, Any]] = None
 _cached_at: float = 0.0
+_cached_coach_plan: Optional[Dict[str, Any]] = None
+_cached_coach_at: float = 0.0
 _session_store: Optional[SessionStore] = None
 # In-memory short-lived MFA tickets: {ticket: {"client": Garmin, "state": ..., "email": ..., "tz": ..., "expires": float}}
 _pending_mfa: Dict[str, Dict[str, Any]] = {}
@@ -410,6 +422,84 @@ def _current_week_start(today: date) -> date:
     return today - timedelta(days=days_since_sunday)
 
 
+def _has_stats_data(d: Any) -> bool:
+    if not isinstance(d, dict):
+        return False
+    if any(
+        d.get(k) is not None
+        for k in ("bodyBatteryMostRecentValue", "bodyBatteryHighestValue", "restingHeartRate")
+    ):
+        return True
+    steps = d.get("totalSteps")
+    stress = d.get("averageStressLevel")
+    return (isinstance(steps, (int, float)) and steps > 0) or (
+        isinstance(stress, (int, float)) and stress > 0
+    )
+
+
+def _has_training_status_data(d: Any) -> bool:
+    if not isinstance(d, dict):
+        return False
+    ts_map = (d.get("mostRecentTrainingStatus") or {}).get("latestTrainingStatusData") or {}
+    lb_map = (d.get("mostRecentTrainingLoadBalance") or {}).get("metricsTrainingLoadBalanceDTOMap") or {}
+    ts_rec = _extract_primary_device_record(ts_map) or {}
+    lb_rec = _extract_primary_device_record(lb_map) or {}
+    acute = (ts_rec.get("acuteTrainingLoadDTO") or {}).get("dailyTrainingLoadAcute")
+    has_load_focus = any(
+        (lb_rec.get(k) or 0) > 0
+        for k in (
+            "monthlyLoadAerobicLowTargetMax",
+            "monthlyLoadAerobicHighTargetMax",
+            "monthlyLoadAnaerobicTargetMax",
+            "monthlyLoadAerobicLow",
+            "monthlyLoadAerobicHigh",
+            "monthlyLoadAnaerobic",
+        )
+    )
+    return acute is not None or has_load_focus or bool(ts_rec.get("trainingStatusFeedbackPhrase"))
+
+
+def _has_readiness_data(d: Any) -> bool:
+    rec = d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else {})
+    return isinstance(rec, dict) and (
+        rec.get("score") is not None or rec.get("recoveryTime") is not None
+    )
+
+
+def _has_fitness_age_data(d: Any) -> bool:
+    return isinstance(d, dict) and d.get("fitnessAge") is not None
+
+
+def _has_hrv_data(d: Any) -> bool:
+    if not isinstance(d, dict):
+        return False
+    summary = d.get("hrvSummary") or {}
+    return isinstance(summary, dict) and (
+        summary.get("status") is not None or summary.get("weeklyAvg") is not None
+    )
+
+
+def _fetch_with_fallback(
+    name: str,
+    fn,
+    today: date,
+    has_data,
+    max_lookback_days: int = 3,
+) -> tuple[Any, str]:
+    """Query Garmin for today; if empty (e.g. before morning watch sync), fall back up to N days."""
+    today_iso = today.isoformat()
+    data = _safe_call(name, fn, today_iso)
+    if has_data(data):
+        return data, today_iso
+    for offset in range(1, max_lookback_days + 1):
+        fallback_iso = (today - timedelta(days=offset)).isoformat()
+        fallback_data = _safe_call(f"{name}({fallback_iso})", fn, fallback_iso)
+        if has_data(fallback_data):
+            logger.info("Garmin %s empty for %s; using fallback %s", name, today_iso, fallback_iso)
+            return fallback_data, fallback_iso
+    return data, today_iso
+
+
 def _fetch_live_dashboard(
     client: Optional[Garmin] = None,
     tz_override: Optional[str] = None,
@@ -420,17 +510,43 @@ def _fetch_live_dashboard(
     today_iso = today.isoformat()
     start_14d = (today - timedelta(days=14)).isoformat()
 
-    stats = _safe_call("get_stats", client.get_stats, today_iso) or {}
-    training_status_raw = _safe_call("get_training_status", client.get_training_status, today_iso) or {}
-    readiness_list = _safe_call("get_training_readiness", client.get_training_readiness, today_iso)
+    stats_raw, stats_date = _fetch_with_fallback(
+        "get_stats", client.get_stats, today, _has_stats_data, max_lookback_days=3
+    )
+    stats = stats_raw or {}
+    training_status_raw, _ts_date = _fetch_with_fallback(
+        "get_training_status",
+        client.get_training_status,
+        today,
+        _has_training_status_data,
+        max_lookback_days=3,
+    )
+    training_status_raw = training_status_raw or {}
+    readiness_list, readiness_date = _fetch_with_fallback(
+        "get_training_readiness",
+        client.get_training_readiness,
+        today,
+        _has_readiness_data,
+        max_lookback_days=3,
+    )
     activities = _safe_call("get_activities", client.get_activities, 0, 20) or []
     lactate = _safe_call("get_lactate_threshold", client.get_lactate_threshold) or {}
     endurance = _safe_call("get_endurance_score", client.get_endurance_score, start_14d, today_iso) or {}
     hill_raw = _safe_call("get_hill_score", client.get_hill_score, start_14d, today_iso) or {}
     race_pred_raw = _safe_call("get_race_predictions", client.get_race_predictions) or {}
-    fitness_age = _safe_call("get_fitnessage_data", client.get_fitnessage_data, today_iso) or {}
-    sleep_raw = _safe_call("get_sleep_data", client.get_sleep_data, today_iso) or {}
-    hrv_raw = _safe_call("get_hrv_data", client.get_hrv_data, today_iso) or {}
+    fitness_age_raw, _fa_date = _fetch_with_fallback(
+        "get_fitnessage_data",
+        client.get_fitnessage_data,
+        today,
+        _has_fitness_age_data,
+        max_lookback_days=3,
+    )
+    fitness_age = fitness_age_raw or {}
+    sleep_raw = _safe_call("get_sleep_data", client.get_sleep_data, stats_date) or {}
+    hrv_raw, _hrv_date = _fetch_with_fallback(
+        "get_hrv_data", client.get_hrv_data, today, _has_hrv_data, max_lookback_days=3
+    )
+    hrv_raw = hrv_raw or {}
     intensity_raw = _safe_call(
         "get_weekly_intensity_minutes",
         client.get_weekly_intensity_minutes,
@@ -447,6 +563,13 @@ def _fetch_live_dashboard(
 
     recovery_minutes = readiness_latest.get("recoveryTime")
     recovery_hours = round(recovery_minutes / 60.0, 1) if isinstance(recovery_minutes, (int, float)) else None
+    if readiness_date != today_iso and recovery_hours is not None:
+        elapsed_h = _hours_since_local_str(
+            readiness_latest.get("timestampLocal") or readiness_latest.get("timestamp"),
+            now_dt,
+        )
+        if elapsed_h is not None:
+            recovery_hours = round(max(0.0, recovery_hours - elapsed_h), 1)
     readiness_score = readiness_latest.get("score")
     readiness_level = readiness_latest.get("level") or "UNKNOWN"
     readiness_state = (
@@ -777,7 +900,7 @@ def _hours_since_local_str(ts_str: Optional[str], now_dt: datetime) -> Optional[
     if not ts_str or len(ts_str) < 16:
         return None
     try:
-        parsed = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
+        parsed = datetime.strptime(ts_str[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
         naive_now = now_dt.replace(tzinfo=None)
         delta_h = (naive_now - parsed).total_seconds() / 3600.0
         return round(max(0.0, delta_h), 1)
@@ -957,6 +1080,28 @@ class MfaRequest(BaseModel):
     tz: Optional[str] = None
 
 
+class TrainingProfileUpdate(BaseModel):
+    goal_race: Optional[str] = None
+    race_date: Optional[str] = None
+    goal_weeks: Optional[int] = None
+    target_time: Optional[str] = None
+    strength_style: Optional[str] = None
+    weekly_runs_goal: Optional[int] = None
+    weekly_strength_goal: Optional[int] = None
+    notes: Optional[str] = None
+
+
+class PushWorkoutRequest(BaseModel):
+    workout_type: str  # "run" or "strength"
+    schedule_date: Optional[str] = None
+    workout: Optional[Dict[str, Any]] = None
+
+
+class RefineCoachRequest(BaseModel):
+    feedback: str
+    target: str = "both"  # "run" | "strength" | "both"
+
+
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -1002,9 +1147,10 @@ def health() -> Dict[str, Any]:
     store = _get_session_store()
     return {
         "status": "ok",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "multi_user": True,
         "firestore": store._use_firestore,
+        "coach_enabled": True,
     }
 
 
@@ -1220,6 +1366,346 @@ def get_dashboard(
         _cached_at = time.time()
         _save_disk_cache(payload, _cached_at)
         return {**payload, "from_cache": False, "cache_age_seconds": 0}
+
+
+def _load_legacy_profile(today: date) -> Dict[str, Any]:
+    if PROFILE_FILE.exists():
+        try:
+            raw = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+            return normalize_training_profile(raw, today=today)
+        except Exception:
+            pass
+    return default_training_profile(today=today)
+
+
+def _save_legacy_profile(profile: Dict[str, Any]) -> None:
+    try:
+        PROFILE_FILE.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Failed to save legacy training profile: %s", exc)
+
+
+@app.get("/api/training-profile")
+def get_training_profile(
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    effective_tz = (tz or x_timezone or "").strip() or None
+    today = _now_local(effective_tz).date()
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        session = _get_session_store().get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+        stored = session.get("training_profile")
+        return normalize_training_profile(stored, today=today) if stored else default_training_profile(today=today)
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    return _load_legacy_profile(today)
+
+
+@app.put("/api/training-profile")
+def update_training_profile(
+    req: TrainingProfileUpdate,
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    global _cached_coach_plan, _cached_coach_at
+    effective_tz = (tz or x_timezone or "").strip() or None
+    today = _now_local(effective_tz).date()
+    bearer = _extract_bearer(authorization)
+
+    patch = req.model_dump(exclude_none=True)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+        existing = dict(session.get("training_profile") or default_training_profile(today=today))
+        # If user changed goal_weeks without passing a new race_date, recompute race_date from today
+        if "goal_weeks" in patch and "race_date" not in patch:
+            existing.pop("race_date", None)
+        merged = {**existing, **patch}
+        normalized = normalize_training_profile(merged, today=today)
+        store.save_training_profile(bearer, normalized)
+        return normalized
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    existing = _load_legacy_profile(today)
+    if "goal_weeks" in patch and "race_date" not in patch:
+        existing.pop("race_date", None)
+    normalized = normalize_training_profile({**existing, **patch}, today=today)
+    _save_legacy_profile(normalized)
+    _cached_coach_plan = None
+    _cached_coach_at = 0.0
+    return normalized
+
+
+@app.get("/api/coach/plan")
+def get_coach_plan(
+    force: bool = Query(default=False, description="Force fresh AI workout generation"),
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    global _cached_payload, _cached_at, _cached_coach_plan, _cached_coach_at
+    effective_tz = (tz or x_timezone or "").strip() or None
+    now_dt = _now_local(effective_tz)
+    today_iso = now_dt.date().isoformat()
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        now = time.time()
+        cached_plan = session.get("cached_coach_plan")
+        coach_at = float(session.get("coach_cached_at") or 0.0)
+        if (
+            not force
+            and isinstance(cached_plan, dict)
+            and cached_plan.get("date") == today_iso
+            and (now - coach_at) < COACH_CACHE_TTL_SECONDS
+        ):
+            return {**cached_plan, "from_cache": True}
+
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            dashboard = session.get("cached_dashboard")
+            if not isinstance(dashboard, dict) or (now - float(session.get("cached_at") or 0.0)) > CACHE_TTL_SECONDS:
+                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+                store.update_tokens_and_cache(
+                    session_token=bearer,
+                    tokens_json_str=_dump_client_tokens(user_client),
+                    cached_dashboard=dashboard,
+                    cached_at=time.time(),
+                )
+            profile = session.get("training_profile") or default_training_profile(today=now_dt.date())
+            plan = generate_coach_plan(
+                dashboard=dashboard,
+                profile_raw=profile,
+                client=user_client,
+                now_dt=now_dt,
+            )
+            store.save_coach_plan(
+                session_token=bearer,
+                coach_plan=plan,
+                generated_at=time.time(),
+                tokens_json_str=_dump_client_tokens(user_client),
+            )
+            return {**plan, "from_cache": False}
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Coach plan generation failed")
+            if isinstance(cached_plan, dict):
+                return {**cached_plan, "from_cache": True, "stale": True}
+            raise HTTPException(status_code=502, detail=f"Coach generation failed: {exc}") from exc
+
+    # Legacy single-user mode
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    now = time.time()
+    if (
+        not force
+        and isinstance(_cached_coach_plan, dict)
+        and _cached_coach_plan.get("date") == today_iso
+        and (now - _cached_coach_at) < COACH_CACHE_TTL_SECONDS
+    ):
+        return {**_cached_coach_plan, "from_cache": True}
+
+    client = _init_garmin_client()
+    if _cached_payload is None or (now - _cached_at) > CACHE_TTL_SECONDS:
+        _cached_payload = _fetch_live_dashboard(client=client, tz_override=effective_tz)
+        _cached_at = time.time()
+        _save_disk_cache(_cached_payload, _cached_at)
+    profile = _load_legacy_profile(now_dt.date())
+    plan = generate_coach_plan(
+        dashboard=_cached_payload,
+        profile_raw=profile,
+        client=client,
+        now_dt=now_dt,
+    )
+    _cached_coach_plan = plan
+    _cached_coach_at = time.time()
+    return {**plan, "from_cache": False}
+
+
+@app.post("/api/coach/refine")
+def post_refine_coach_plan(
+    req: RefineCoachRequest,
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    global _cached_payload, _cached_at, _cached_coach_plan, _cached_coach_at
+    feedback = (req.feedback or "").strip()
+    if not feedback:
+        raise HTTPException(status_code=400, detail="Please enter a correction or request for the coach.")
+
+    effective_tz = (tz or x_timezone or "").strip() or None
+    now_dt = _now_local(effective_tz)
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        dashboard = session.get("cached_dashboard") or {}
+        profile = session.get("training_profile") or default_training_profile(today=now_dt.date())
+        current_plan = session.get("cached_coach_plan")
+        if not isinstance(current_plan, dict):
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            if not dashboard:
+                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+            current_plan = generate_coach_plan(dashboard, profile, user_client, now_dt)
+
+        refined = refine_coach_plan(
+            current_plan=current_plan,
+            feedback=feedback,
+            target=req.target,
+            dashboard=dashboard,
+            profile_raw=profile,
+            now_dt=now_dt,
+        )
+        store.save_coach_plan(
+            session_token=bearer,
+            coach_plan=refined,
+            generated_at=time.time(),
+        )
+        return {**refined, "from_cache": False}
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    profile = _load_legacy_profile(now_dt.date())
+    if not isinstance(_cached_coach_plan, dict):
+        client = _init_garmin_client()
+        if _cached_payload is None:
+            _cached_payload = _fetch_live_dashboard(client=client, tz_override=effective_tz)
+            _cached_at = time.time()
+        _cached_coach_plan = generate_coach_plan(_cached_payload, profile, client, now_dt)
+
+    refined = refine_coach_plan(
+        current_plan=_cached_coach_plan,
+        feedback=feedback,
+        target=req.target,
+        dashboard=_cached_payload or {},
+        profile_raw=profile,
+        now_dt=now_dt,
+    )
+    _cached_coach_plan = refined
+    _cached_coach_at = time.time()
+    return {**refined, "from_cache": False}
+
+
+@app.post("/api/coach/push-workout")
+def push_coach_workout(
+    req: PushWorkoutRequest,
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    wtype = (req.workout_type or "").strip().lower()
+    if wtype not in ("run", "strength"):
+        raise HTTPException(status_code=400, detail="workout_type must be 'run' or 'strength'")
+
+    effective_tz = (tz or x_timezone or "").strip() or None
+    now_dt = _now_local(effective_tz)
+    explicit_date = (req.schedule_date or "").strip()[:10]
+    today_iso = now_dt.date().isoformat()
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        workout_data = req.workout
+        if not isinstance(workout_data, dict):
+            cached_plan = session.get("cached_coach_plan") or {}
+            workout_data = cached_plan.get("run_workout" if wtype == "run" else "strength_workout")
+        if not isinstance(workout_data, dict):
+            raise HTTPException(status_code=400, detail="Generate a coach plan first before pushing to Garmin.")
+
+        schedule_date = (
+            explicit_date
+            or (str(workout_data.get("next_run_date") or "").strip()[:10] if wtype == "run" else "")
+            or today_iso
+        )
+
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            res = (
+                push_run_workout_to_garmin(user_client, workout_data, schedule_date)
+                if wtype == "run"
+                else push_strength_workout_to_garmin(user_client, workout_data, schedule_date)
+            )
+            rotated = _dump_client_tokens(user_client)
+            if rotated and isinstance(session.get("cached_dashboard"), dict):
+                store.update_tokens_and_cache(
+                    session_token=bearer,
+                    tokens_json_str=rotated,
+                    cached_dashboard=session["cached_dashboard"],
+                    cached_at=float(session.get("cached_at") or time.time()),
+                )
+            return res
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed to push %s workout to Garmin Connect", wtype)
+            raise HTTPException(status_code=502, detail=f"Garmin upload failed: {exc}") from exc
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    workout_data = req.workout
+    if not isinstance(workout_data, dict) and isinstance(_cached_coach_plan, dict):
+        workout_data = _cached_coach_plan.get("run_workout" if wtype == "run" else "strength_workout")
+    if not isinstance(workout_data, dict):
+        raise HTTPException(status_code=400, detail="Generate a coach plan first before pushing to Garmin.")
+
+    schedule_date = (
+        explicit_date
+        or (str(workout_data.get("next_run_date") or "").strip()[:10] if wtype == "run" else "")
+        or today_iso
+    )
+
+    client = _init_garmin_client()
+    return (
+        push_run_workout_to_garmin(client, workout_data, schedule_date)
+        if wtype == "run"
+        else push_strength_workout_to_garmin(client, workout_data, schedule_date)
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
