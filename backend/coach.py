@@ -30,8 +30,9 @@ from garminconnect.workout import (
 logger = logging.getLogger("garmin-dashboard.coach")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-VERTEX_LOCATION = os.getenv("VERTEX_LOCATION", "europe-west1").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+VERTEX_LOCATION = os.getenv("VERTEX_LOCATION", "global").strip()
+VERTEX_FALLBACK_MODELS = ("gemini-3.1-flash-lite",)
 
 RACE_LABELS = {
     "5k": "5K Race",
@@ -334,13 +335,13 @@ def _get_vertex_token_and_project() -> Tuple[Optional[str], Optional[str]]:
 
 
 def _call_gemini_json(system_prompt: str, user_prompt: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Call Gemini (API Key first, then GCP Vertex AI via ADC) requesting strict JSON."""
+    """Call Gemini (API Key first, then GCP Vertex AI via ADC on global endpoint) requesting strict JSON."""
     payload = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
         "generationConfig": {
             "temperature": 0.45,
-            "maxOutputTokens": 2600,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json",
         },
     }
@@ -349,7 +350,7 @@ def _call_gemini_json(system_prompt: str, user_prompt: str) -> Tuple[Optional[Di
     if GEMINI_API_KEY:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
         try:
-            resp = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=22)
+            resp = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=30)
             if resp.status_code == 200:
                 text = (
                     resp.json()
@@ -369,37 +370,45 @@ def _call_gemini_json(system_prompt: str, user_prompt: str) -> Tuple[Optional[Di
     # 2. Vertex AI on Google Cloud Run (zero API keys — uses Cloud Run service account)
     token, project = _get_vertex_token_and_project()
     if token and project:
-        for loc in (VERTEX_LOCATION, "us-central1"):
+        models_to_try = [GEMINI_MODEL] + [m for m in VERTEX_FALLBACK_MODELS if m != GEMINI_MODEL]
+        loc = VERTEX_LOCATION or "global"
+        host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+        for model_id in models_to_try:
             url = (
-                f"https://{loc}-aiplatform.googleapis.com/v1/projects/{project}"
-                f"/locations/{loc}/publishers/google/models/{GEMINI_MODEL}:generateContent"
+                f"https://{host}/v1/projects/{project}"
+                f"/locations/{loc}/publishers/google/models/{model_id}:generateContent"
             )
             try:
                 resp = requests.post(
                     url,
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                     json=payload,
-                    timeout=24,
+                    timeout=35,
                 )
                 if resp.status_code == 200:
-                    text = (
+                    parts = (
                         resp.json()
                         .get("candidates", [{}])[0]
                         .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
+                        .get("parts", [])
+                    )
+                    # Gemini 3 thinking models may return thought parts before the JSON text part
+                    text = "".join(
+                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
                     )
                     parsed = _parse_json_block(text)
                     if parsed:
+                        logger.info("Vertex AI Coach generated plan via %s (%s)", model_id, loc)
                         return parsed, "vertex_gemini"
+                    logger.warning("Vertex AI (%s) returned unparseable JSON: %s", model_id, text[:200])
                 else:
                     logger.warning(
-                        "Vertex AI (%s) returned %s: %s", loc, resp.status_code, resp.text[:220]
+                        "Vertex AI (%s @ %s) returned %s: %s", model_id, loc, resp.status_code, resp.text[:220]
                     )
-                    if resp.status_code in (401, 403):
+                    if resp.status_code == 401:
                         break
             except Exception as exc:
-                logger.warning("Vertex AI (%s) call failed: %s", loc, exc)
+                logger.warning("Vertex AI (%s @ %s) call failed: %s", model_id, loc, exc)
 
     return None, None
 
