@@ -496,7 +496,7 @@ private fun RecoveryOverlayChartCard(
     var showHrv by remember { mutableStateOf(true) }
     var showSleep by remember { mutableStateOf(true) }
     var showBb by remember { mutableStateOf(true) }
-    var showStress by remember { mutableStateOf(false) }
+    var showStress by remember { mutableStateOf(true) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -518,14 +518,35 @@ private fun RecoveryOverlayChartCard(
                 )
             }
 
+            val hasHrv = points.any { it.hrv != null }
+            val hasSleep = points.any { it.sleepScore != null }
+            val hasBb = points.any { it.bodyBatteryHigh != null }
+            val hasStress = points.any { it.stressAvg != null }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                FilterChip(selected = showHrv, onClick = { showHrv = !showHrv }, label = { Text("HRV", fontSize = 11.sp) })
-                FilterChip(selected = showSleep, onClick = { showSleep = !showSleep }, label = { Text("Sleep", fontSize = 11.sp) })
-                FilterChip(selected = showBb, onClick = { showBb = !showBb }, label = { Text("Body Battery", fontSize = 11.sp) })
-                FilterChip(selected = showStress, onClick = { showStress = !showStress }, label = { Text("Stress", fontSize = 11.sp) })
+                FilterChip(
+                    selected = showBb && hasBb,
+                    onClick = { showBb = !showBb },
+                    label = { Text(if (hasBb) "Body Battery" else "BB (—)", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = showStress && hasStress,
+                    onClick = { showStress = !showStress },
+                    label = { Text(if (hasStress) "Stress" else "Stress (—)", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = showHrv && hasHrv,
+                    onClick = { showHrv = !showHrv },
+                    label = { Text(if (hasHrv) "HRV" else "HRV (—)", fontSize = 11.sp) }
+                )
+                FilterChip(
+                    selected = showSleep && hasSleep,
+                    onClick = { showSleep = !showSleep },
+                    label = { Text(if (hasSleep) "Sleep" else "Sleep (—)", fontSize = 11.sp) }
+                )
             }
 
             val hasAnyData = points.any {

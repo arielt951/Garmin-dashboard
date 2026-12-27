@@ -1777,7 +1777,7 @@ def get_trends(
     if rk not in ("7d", "30d", "12m"):
         rk = "7d"
     ttl = _TRENDS_TTL[rk]
-    cache_field = f"cached_trends_{rk}"
+    cache_field = f"cached_trends_v2_{rk}"
     effective_tz = (tz or x_timezone or "").strip() or None
     now_dt = _now_local(effective_tz)
     bearer = _extract_bearer(authorization)

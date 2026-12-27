@@ -153,15 +153,65 @@ def _parse_bb_map(raw: Any) -> Dict[str, float]:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        d = item.get("calendarDate")
+        d = item.get("calendarDate") or item.get("date")
+        if not d:
+            continue
         val = None
-        if isinstance(item.get("values"), dict):
-            val = item["values"].get("high") or item["values"].get("charged")
+        vals_dict = item.get("values") if isinstance(item.get("values"), dict) else None
+        if vals_dict:
+            for k in (
+                "high",
+                "highest",
+                "highestValue",
+                "max",
+                "maxValue",
+                "bodyBatteryHighest",
+                "bodyBatteryHighestValue",
+                "bodyBatteryHigh",
+                "charged",
+            ):
+                if isinstance(vals_dict.get(k), (int, float)) and vals_dict[k] > 0:
+                    val = float(vals_dict[k])
+                    break
+            if val is None:
+                # Fallback: pick the largest numeric metric in values (e.g. high vs low)
+                nums = [float(v) for v in vals_dict.values() if isinstance(v, (int, float)) and 0 < v <= 100]
+                if nums:
+                    val = max(nums)
         if val is None:
-            val = item.get("high") or item.get("bodyBatteryHighestValue") or item.get("value")
-        if d and isinstance(val, (int, float)) and val > 0:
-            out[str(d)[:10]] = float(val)
+            for k in ("high", "highest", "bodyBatteryHighestValue", "bodyBatteryHigh", "value"):
+                if isinstance(item.get(k), (int, float)) and item[k] > 0:
+                    val = float(item[k])
+                    break
+        if val is None and isinstance(item.get("bodyBatteryValuesArray"), list):
+            levels = [
+                float(pt[1])
+                for pt in item["bodyBatteryValuesArray"]
+                if isinstance(pt, list) and len(pt) >= 2 and isinstance(pt[1], (int, float)) and pt[1] > 0
+            ]
+            if levels:
+                val = max(levels)
+        if val is not None and val > 0:
+            out[str(d)[:10]] = val
     return out
+
+
+def _fetch_body_battery_map(client: Garmin, start: date, end: date) -> Dict[str, float]:
+    """Fetch daily Body Battery highs across start..end using both stats and daily reports."""
+    raw_stats = _fetch_chunked_daily_series(client.get_daily_body_battery_stats, start, end, chunk_days=27)
+    bb_map = _parse_bb_map(raw_stats)
+    if bb_map:
+        return bb_map
+    if raw_stats and isinstance(raw_stats[0], dict):
+        logger.info("Body battery stats raw keys sample: %s", list(raw_stats[0].keys()))
+    # Fallback to wellness daily body battery report (has bodyBatteryValuesArray)
+    cur = start
+    while cur <= end:
+        nxt = min(cur + timedelta(days=27), end)
+        rep = _safe(f"get_body_battery({cur}..{nxt})", client.get_body_battery, cur.isoformat(), nxt.isoformat())
+        bb_map.update(_parse_bb_map(rep))
+        cur = nxt + timedelta(days=1)
+    return bb_map
 
 
 def _parse_personal_records(raw: Any) -> List[Dict[str, Any]]:
@@ -433,15 +483,11 @@ def fetch_trends_report(
                     if d and isinstance(v, (int, float)) and v > 0:
                         hrv_map[str(d)[:10]] = float(v)
             cur = nxt + timedelta(days=1)
-        bb_map: Dict[str, float] = {}
-        # Fetch recent 28d BB for current context
-        bb_recent = _safe("get_daily_body_battery_stats", client.get_daily_body_battery_stats, (today - timedelta(days=27)).isoformat(), end_iso)
-        bb_map.update(_parse_bb_map(bb_recent))
+        bb_map = _fetch_body_battery_map(client, start_date, today)
     else:
         stress_raw = _fetch_chunked_daily_series(client.get_daily_stress_stats, start_date, today, chunk_days=27)
-        bb_raw = _fetch_chunked_daily_series(client.get_daily_body_battery_stats, start_date, today, chunk_days=27)
         stress_map = _parse_stress_map(stress_raw)
-        bb_map = _parse_bb_map(bb_raw)
+        bb_map = _fetch_body_battery_map(client, start_date, today)
         hrv_map = _fetch_hrv_daily_map(client, start_date, today)
 
     # 3. PRs, Running Tolerance, and Heat/Altitude Acclimation
