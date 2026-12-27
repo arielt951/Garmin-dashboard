@@ -369,4 +369,109 @@ object DashboardRepository {
             }
         }
     }
+
+    suspend fun fetchTrendsReport(
+        context: Context,
+        range: String = "7d",
+        force: Boolean = false
+    ): Result<TrendsReport> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val url = buildString {
+            append(baseUrl)
+            append("/api/trends?range=").append(range)
+            if (force) append("&force=true")
+        }
+        val req = Request.Builder()
+            .url(url)
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                if (!resp.isSuccessful) {
+                    error("Trends HTTP ${resp.code}: ${body.take(140)}")
+                }
+                DashboardStore.json.decodeFromString<TrendsReport>(body)
+            }
+        }
+    }
+
+    suspend fun fetchStrengthProgression(
+        context: Context,
+        range: String = "12m",
+        force: Boolean = false
+    ): Result<StrengthProgressionReport> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val url = buildString {
+            append(baseUrl)
+            append("/api/strength/progression?range=").append(range)
+            if (force) append("&force=true")
+        }
+        val req = Request.Builder()
+            .url(url)
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    error("Progression HTTP ${resp.code}: ${body.take(140)}")
+                }
+                DashboardStore.json.decodeFromString<StrengthProgressionReport>(body)
+            }
+        }
+    }
+
+    suspend fun updateStrengthSets(
+        context: Context,
+        activityId: Long,
+        edits: List<StrengthSetEditItem>
+    ): Result<StrengthSetsUpdateResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        if (baseUrl.isBlank() || !state.config.isSignedIn()) {
+            return@withContext Result.failure(IllegalStateException("Sign in with Garmin first."))
+        }
+        val payload = DashboardStore.json.encodeToString(StrengthSetsUpdateRequest(sets = edits))
+        val req = Request.Builder()
+            .url("$baseUrl/api/strength/$activityId/sets")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<StrengthSetsUpdateResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Set update failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                val ok = parsed ?: error("Unexpected set update response.")
+                val snap = state.snapshot
+                if (snap != null && ok.lastStrength != null) {
+                    DashboardStore.saveSnapshot(context, snap.copy(lastStrength = ok.lastStrength))
+                    refreshAllWidgets(context)
+                }
+                ok
+            }
+        }
+    }
 }

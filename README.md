@@ -22,9 +22,13 @@ No coding, no computer, and no server setup required:
    - *(Optional)* Tap **⚙ (top-right)** to set your **Auto-sync** interval (`15m / 30m / 60m`) and your weekly **Runs / Strength** goals.
 
 ### Interactive Widget & App Shortcuts
-- **✦ AI Workout Coach Tab:** Daily AI-powered **Running** & **Strength** workout suggestions based on your last 10 days of Garmin sessions, live readiness/ACWR/Load Focus, and your saved **race goal** *(e.g. Half Marathon in 10 weeks, with automatic Base → Build → Peak → Taper periodization)*.
+- **📈 Trends & Performance Dashboard (`7D / 30D / 12M`):** Interactive multi-metric overlay graphs (**HRV, Sleep, Body Battery, Stress**), **Running Volume & Load** dual charts, **AI Performance Insights**, **Running Tolerance & Heat Acclimation**, and an all-time **Personal Records Trophy Case**.
+- **✦ AI Workout Coach Tab & Live Workout Runner:** Daily AI-powered **Running** & **Strength** workout suggestions based on your last 10 days of Garmin sessions, live readiness/ACWR/Load Focus, and your saved **race goal** *(e.g. Half Marathon in 10 weeks, with automatic Base → Build → Peak → Taper periodization)*.
   - **Strength Formats:** Choose between **Functional Strength (A–E)** (`A. Primer → B. Primary Lift → C. Superset → D. Accessories → E. Optional Finisher`) or **Hybrid Athlete Strength** (`Progressive compounds @ 1–2 RIR + hypertrophy supersets + runner prehab & carries`).
+  - **Next Run Time & Refinement Prompt:** Suggests your ideal next run window and includes a prompt bar to tweak any suggested workout in place.
+  - **Live Workout Runner:** Run today's strength session directly inside the app with live set checkoffs, editable kg/reps, and an auto-starting **Rest Countdown Timer** with haptic buzz.
   - **Send to Garmin Watch:** 1-tap upload & calendar scheduling to **Garmin Connect** for both Run (with pace/HR zone targets) and Strength (Garmin-verified exercise blocks) workouts.
+- **🏋️ Strength Progression & Quick Set Editor:** Charts lift max-weight & volume progression across `60D / 12M` and lets you fix misdetected watch exercises, reps, or weights directly back into Garmin Connect.
 - **✦ AI Coach Summary:** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary grounded in your recovery, ACWR, Body Battery, and recent workouts.
 - **Tap Readiness ring or AI Coach** → Readiness score, contributing factor % bars (Recovery, ACWR, Sleep, HRV, Stress), and overnight Sleep/HRV details.
 - **Tap VO2 Max ring** → VO2 Max trend (`↑/→/↓`), Lactate Threshold pace & HR, Running FTP, Endurance & Hill scores, Fitness Age, and **5K / 10K / Half / Marathon** race predictions.

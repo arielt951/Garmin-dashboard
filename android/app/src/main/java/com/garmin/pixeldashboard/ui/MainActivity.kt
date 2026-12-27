@@ -31,7 +31,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
@@ -87,8 +89,12 @@ import com.garmin.pixeldashboard.data.DashboardStore
 import com.garmin.pixeldashboard.data.LoadBand
 import com.garmin.pixeldashboard.data.LoginOutcome
 import com.garmin.pixeldashboard.data.PushWorkoutResponse
+import com.garmin.pixeldashboard.data.StrengthProgressionReport
+import com.garmin.pixeldashboard.data.StrengthSetEditItem
+import com.garmin.pixeldashboard.data.SuggestedStrengthWorkout
 import com.garmin.pixeldashboard.data.TrainingProfile
 import com.garmin.pixeldashboard.data.TrainingProfileUpdateRequest
+import com.garmin.pixeldashboard.data.TrendsReport
 import com.garmin.pixeldashboard.widget.DarkAppColors
 import com.garmin.pixeldashboard.widget.DeepLinks
 import com.garmin.pixeldashboard.widget.GarminCompactWidgetReceiver
@@ -181,6 +187,20 @@ private fun GarminDashboardApp(
     var pushingType by remember { mutableStateOf<String?>(null) }
     var pushedRun by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var pushedStrength by remember { mutableStateOf<PushWorkoutResponse?>(null) }
+    var liveStrengthWorkout by remember { mutableStateOf<SuggestedStrengthWorkout?>(null) }
+
+    var selectedTrendsRange by remember { mutableStateOf("7d") }
+    var trendsByRange by remember { mutableStateOf<Map<String, TrendsReport>>(emptyMap()) }
+    var isLoadingTrends by remember { mutableStateOf(false) }
+    var trendsError by remember { mutableStateOf<String?>(null) }
+
+    var progressionRange by remember { mutableStateOf("12m") }
+    var strengthProgression by remember { mutableStateOf<StrengthProgressionReport?>(null) }
+    var isLoadingProgression by remember { mutableStateOf(false) }
+    var showEditSetsSheet by remember { mutableStateOf(false) }
+    var isSavingSets by remember { mutableStateOf(false) }
+    var editSetsError by remember { mutableStateOf<String?>(null) }
+
     var loginLoading by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
     var pendingMfaTicket by remember { mutableStateOf<String?>(null) }
@@ -381,9 +401,55 @@ private fun GarminDashboardApp(
         }
     }
 
-    LaunchedEffect(selectedTab, stored?.config?.sessionToken, stored?.coachPlan?.generatedAt) {
-        if (selectedTab == 1 && stored?.config?.isSignedIn() == true && stored?.coachPlan == null && !isLoadingCoach) {
+    val triggerTrendsRefresh: (String, Boolean) -> Unit = { range, force ->
+        scope.launch {
+            isLoadingTrends = true
+            trendsError = null
+            val res = DashboardRepository.fetchTrendsReport(context, range = range, force = force)
+            res.onSuccess { rep ->
+                trendsByRange = trendsByRange + (range to rep)
+            }.onFailure { ex ->
+                trendsError = ex.message ?: "Could not load trends"
+            }
+            isLoadingTrends = false
+        }
+    }
+
+    val triggerProgressionRefresh: (String, Boolean) -> Unit = { range, force ->
+        scope.launch {
+            isLoadingProgression = true
+            val res = DashboardRepository.fetchStrengthProgression(context, range = range, force = force)
+            res.onSuccess { rep -> strengthProgression = rep }
+            isLoadingProgression = false
+        }
+    }
+
+    val triggerSaveEditedSets: (Long, List<StrengthSetEditItem>) -> Unit = { actId, edits ->
+        scope.launch {
+            isSavingSets = true
+            editSetsError = null
+            val res = DashboardRepository.updateStrengthSets(context, actId, edits)
+            res.onSuccess { ok ->
+                showEditSetsSheet = false
+                statusNote = "Updated ${ok.updatedSetsCount} sets in Garmin Connect."
+                triggerProgressionRefresh(progressionRange, true)
+            }.onFailure { ex ->
+                editSetsError = ex.message ?: "Failed to update sets"
+            }
+            isSavingSets = false
+        }
+    }
+
+    LaunchedEffect(selectedTab, selectedTrendsRange, stored?.config?.sessionToken, stored?.coachPlan?.generatedAt) {
+        if (stored?.config?.isSignedIn() != true) return@LaunchedEffect
+        if (selectedTab == 1 && !trendsByRange.containsKey(selectedTrendsRange) && !isLoadingTrends) {
+            triggerTrendsRefresh(selectedTrendsRange, false)
+        }
+        if (selectedTab == 2 && stored?.coachPlan == null && !isLoadingCoach) {
             triggerCoachRefresh(false)
+        }
+        if (selectedTab == 3 && strengthProgression == null && !isLoadingProgression) {
+            triggerProgressionRefresh(progressionRange, false)
         }
     }
 
@@ -436,6 +502,13 @@ private fun GarminDashboardApp(
         snapshot = snapshot,
         coachPlan = stored?.coachPlan,
         trainingProfile = stored?.trainingProfile,
+        selectedTrendsRange = selectedTrendsRange,
+        trendsReport = trendsByRange[selectedTrendsRange],
+        isLoadingTrends = isLoadingTrends,
+        trendsError = trendsError,
+        strengthProgression = strengthProgression,
+        progressionRange = progressionRange,
+        isLoadingProgression = isLoadingProgression,
         isLive = isLive,
         isSyncing = isSyncing,
         isLoadingCoach = isLoadingCoach,
@@ -450,9 +523,28 @@ private fun GarminDashboardApp(
         weeklyRunsGoal = weeklyRunsGoal,
         weeklyStrengthGoal = weeklyStrengthGoal,
         onSelectTab = { selectedTab = it },
+        onSelectTrendsRange = { r ->
+            selectedTrendsRange = r
+            if (!trendsByRange.containsKey(r)) triggerTrendsRefresh(r, false)
+        },
+        onRefreshTrends = { force -> triggerTrendsRefresh(selectedTrendsRange, force) },
+        onSelectProgressionRange = { r ->
+            progressionRange = r
+            triggerProgressionRefresh(r, false)
+        },
+        onRefreshProgression = { triggerProgressionRefresh(progressionRange, true) },
+        onEditLastStrengthSets = {
+            editSetsError = null
+            showEditSetsSheet = true
+        },
+        onStartLiveStrength = { workout -> liveStrengthWorkout = workout },
         onOpenSettings = { showSettingsSheet = true },
         onManualRefresh = {
-            if (selectedTab == 1) triggerCoachRefresh(true) else triggerManualRefresh()
+            when (selectedTab) {
+                1 -> triggerTrendsRefresh(selectedTrendsRange, true)
+                2 -> triggerCoachRefresh(true)
+                else -> triggerManualRefresh()
+            }
         },
         onRefreshCoach = triggerCoachRefresh,
         onRefineCoach = triggerCoachRefine,
@@ -462,6 +554,26 @@ private fun GarminDashboardApp(
         onOpenGarminUrl = openGarminUrl,
         onPinWidget = pinWidget
     )
+
+    liveStrengthWorkout?.let { activeStrength ->
+        LiveStrengthWorkoutDialog(
+            workout = activeStrength,
+            onClose = { msg ->
+                liveStrengthWorkout = null
+                if (!msg.isNullOrBlank()) statusNote = msg
+            }
+        )
+    }
+
+    if (showEditSetsSheet && snapshot.lastStrength != null) {
+        EditStrengthSetsSheet(
+            strength = snapshot.lastStrength,
+            isSaving = isSavingSets,
+            errorMessage = editSetsError,
+            onSave = triggerSaveEditedSets,
+            onDismiss = { showEditSetsSheet = false }
+        )
+    }
 
     if (showGoalSheet) {
         TrainingGoalSheet(
@@ -515,6 +627,13 @@ fun DashboardScaffold(
     snapshot: DashboardSnapshot,
     coachPlan: CoachPlan?,
     trainingProfile: TrainingProfile?,
+    selectedTrendsRange: String,
+    trendsReport: TrendsReport?,
+    isLoadingTrends: Boolean,
+    trendsError: String?,
+    strengthProgression: StrengthProgressionReport?,
+    progressionRange: String,
+    isLoadingProgression: Boolean,
     isLive: Boolean,
     isSyncing: Boolean,
     isLoadingCoach: Boolean,
@@ -529,6 +648,12 @@ fun DashboardScaffold(
     weeklyRunsGoal: Int,
     weeklyStrengthGoal: Int,
     onSelectTab: (Int) -> Unit,
+    onSelectTrendsRange: (String) -> Unit,
+    onRefreshTrends: (Boolean) -> Unit,
+    onSelectProgressionRange: (String) -> Unit,
+    onRefreshProgression: () -> Unit,
+    onEditLastStrengthSets: () -> Unit,
+    onStartLiveStrength: (SuggestedStrengthWorkout) -> Unit,
     onOpenSettings: () -> Unit,
     onManualRefresh: () -> Unit,
     onRefreshCoach: (Boolean) -> Unit,
@@ -566,7 +691,11 @@ fun DashboardScaffold(
                         fontSize = 12.sp
                     )
                 }
-                val activeBusy = if (selectedTab == 1) isLoadingCoach else isSyncing
+                val activeBusy = when (selectedTab) {
+                    1 -> isLoadingTrends
+                    2 -> isLoadingCoach
+                    else -> isSyncing
+                }
                 IconButton(
                     onClick = onManualRefresh,
                     enabled = !activeBusy,
@@ -613,31 +742,41 @@ fun DashboardScaffold(
                     selected = selectedTab == 0,
                     onClick = { onSelectTab(0) },
                     icon = { Icon(Icons.Rounded.Today, contentDescription = "Today") },
-                    label = { Text("Today") }
+                    label = { Text("Today", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { onSelectTab(1) },
-                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "Coach") },
-                    label = { Text("Coach") }
+                    icon = { Icon(Icons.Rounded.QueryStats, contentDescription = "Trends") },
+                    label = { Text("Trends", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { onSelectTab(2) },
-                    icon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = "Workouts") },
-                    label = { Text("Workouts") }
+                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "Coach") },
+                    label = { Text("Coach", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { onSelectTab(3) },
+                    icon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = "Workouts") },
+                    label = { Text("Workouts", fontSize = 10.sp) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { onSelectTab(4) },
                     icon = { Icon(Icons.Rounded.Widgets, contentDescription = "Widgets") },
-                    label = { Text("Widgets") }
+                    label = { Text("Widgets", fontSize = 10.sp) }
                 )
             }
         }
     ) { innerPadding ->
         PullToRefreshBox(
-            isRefreshing = if (selectedTab == 1) isLoadingCoach else isSyncing,
+            isRefreshing = when (selectedTab) {
+                1 -> isLoadingTrends
+                2 -> isLoadingCoach
+                else -> isSyncing
+            },
             onRefresh = onManualRefresh,
             modifier = Modifier
                 .fillMaxSize()
@@ -687,7 +826,16 @@ fun DashboardScaffold(
                         onOpenSection = onOpenSection,
                         onOpenGarminUrl = onOpenGarminUrl
                     )
-                    1 -> CoachTabContent(
+                    1 -> TrendsTabContent(
+                        selectedRange = selectedTrendsRange,
+                        report = trendsReport,
+                        isLoading = isLoadingTrends,
+                        error = trendsError,
+                        onSelectRange = onSelectTrendsRange,
+                        onRefresh = onRefreshTrends,
+                        onOpenGarminUrl = onOpenGarminUrl
+                    )
+                    2 -> CoachTabContent(
                         coachPlan = coachPlan,
                         trainingProfile = trainingProfile,
                         isLoadingPlan = isLoadingCoach,
@@ -700,10 +848,17 @@ fun DashboardScaffold(
                         onRefinePlan = onRefineCoach,
                         onEditGoal = onEditGoal,
                         onPushWorkout = onPushWorkout,
+                        onStartLiveStrength = onStartLiveStrength,
                         onOpenGarminUrl = onOpenGarminUrl
                     )
-                    2 -> WorkoutsTabContent(
+                    3 -> WorkoutsTabContent(
                         snapshot = snapshot,
+                        strengthProgression = strengthProgression,
+                        progressionRange = progressionRange,
+                        isLoadingProgression = isLoadingProgression,
+                        onSelectProgressionRange = onSelectProgressionRange,
+                        onRefreshProgression = onRefreshProgression,
+                        onEditLastStrengthSets = onEditLastStrengthSets,
                         onOpenSection = onOpenSection,
                         onOpenGarminUrl = onOpenGarminUrl
                     )
@@ -963,12 +1118,27 @@ private fun TodayTabContent(
 @Composable
 private fun WorkoutsTabContent(
     snapshot: DashboardSnapshot,
+    strengthProgression: StrengthProgressionReport?,
+    progressionRange: String,
+    isLoadingProgression: Boolean,
+    onSelectProgressionRange: (String) -> Unit,
+    onRefreshProgression: () -> Unit,
+    onEditLastStrengthSets: () -> Unit,
     onOpenSection: (String) -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
 
-    // Last Strength Session Breakdown
+    // Strength Progression Line Chart (60D / 12M)
+    StrengthProgressionCard(
+        report = strengthProgression,
+        selectedRange = progressionRange,
+        isLoading = isLoadingProgression,
+        onSelectRange = onSelectProgressionRange,
+        onRefresh = onRefreshProgression
+    )
+
+    // Last Strength Session Breakdown + Quick Set Editor
     snapshot.lastStrength?.let { lift ->
         Card(
             modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_STRENGTH) },
@@ -987,11 +1157,20 @@ private fun WorkoutsTabContent(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    lift.resolvedGarminUrl()?.let { url ->
-                        TextButton(onClick = { onOpenGarminUrl(url) }) {
-                            Text("Garmin Connect", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (lift.id != null && lift.setDetails.isNotEmpty()) {
+                            TextButton(onClick = onEditLastStrengthSets) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = palette.amber, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Edit Sets", color = palette.amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        lift.resolvedGarminUrl()?.let { url ->
+                            TextButton(onClick = { onOpenGarminUrl(url) }) {
+                                Text("Garmin", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(3.dp))
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                 }
@@ -1454,6 +1633,13 @@ fun DashboardScreenPreview() {
             snapshot = DashboardSnapshot.samplePlaceholder(),
             coachPlan = null,
             trainingProfile = TrainingProfile(),
+            selectedTrendsRange = "7d",
+            trendsReport = null,
+            isLoadingTrends = false,
+            trendsError = null,
+            strengthProgression = null,
+            progressionRange = "12m",
+            isLoadingProgression = false,
             isLive = true,
             isSyncing = false,
             isLoadingCoach = false,
@@ -1468,6 +1654,12 @@ fun DashboardScreenPreview() {
             weeklyRunsGoal = 2,
             weeklyStrengthGoal = 3,
             onSelectTab = {},
+            onSelectTrendsRange = {},
+            onRefreshTrends = {},
+            onSelectProgressionRange = {},
+            onRefreshProgression = {},
+            onEditLastStrengthSets = {},
+            onStartLiveStrength = {},
             onOpenSettings = {},
             onManualRefresh = {},
             onRefreshCoach = {},

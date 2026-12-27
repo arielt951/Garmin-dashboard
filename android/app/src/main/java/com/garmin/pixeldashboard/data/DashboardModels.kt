@@ -685,3 +685,148 @@ data class PushWorkoutResponse(
     @SerialName("garmin_url") val garminUrl: String? = null,
     val detail: String? = null
 )
+
+// ---------------------------------------------------------------------------
+// Trends & Performance Dashboard (7D / 30D / 12M), PRs & Strength Progression
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class TrendsKpis(
+    @SerialName("total_run_km") val totalRunKm: Double = 0.0,
+    @SerialName("total_runs") val totalRuns: Int = 0,
+    @SerialName("total_strength_sessions") val totalStrengthSessions: Int = 0,
+    @SerialName("total_activity_load") val totalActivityLoad: Int = 0,
+    @SerialName("active_days") val activeDays: Int = 0,
+    @SerialName("best_run_pace") val bestRunPace: String? = null,
+    @SerialName("avg_hrv") val avgHrv: Double? = null,
+    @SerialName("avg_sleep_score") val avgSleepScore: Double? = null,
+    @SerialName("avg_stress") val avgStress: Double? = null,
+    @SerialName("avg_body_battery_high") val avgBodyBatteryHigh: Double? = null
+)
+
+@Serializable
+data class RecoveryPoint(
+    val label: String = "",
+    val date: String = "",
+    val hrv: Double? = null,
+    @SerialName("sleep_score") val sleepScore: Int? = null,
+    @SerialName("body_battery_high") val bodyBatteryHigh: Int? = null,
+    @SerialName("stress_avg") val stressAvg: Int? = null
+)
+
+@Serializable
+data class TrainingBucket(
+    val label: String = "",
+    val date: String = "",
+    @SerialName("run_km") val runKm: Double = 0.0,
+    @SerialName("run_count") val runCount: Int = 0,
+    @SerialName("strength_count") val strengthCount: Int = 0,
+    @SerialName("total_load") val totalLoad: Int = 0
+)
+
+@Serializable
+data class RunningToleranceData(
+    @SerialName("weekly_impact_load") val weeklyImpactLoad: Int? = null,
+    @SerialName("weekly_tolerance") val weeklyTolerance: Int? = null,
+    val ratio: Double? = null,
+    val status: String = "optimal"
+)
+
+@Serializable
+data class AcclimationData(
+    @SerialName("heat_pct") val heatPct: Int? = null,
+    @SerialName("altitude_m") val altitudeM: Int? = null,
+    val trend: String? = null
+)
+
+@Serializable
+data class PersonalRecordItem(
+    @SerialName("type_id") val typeId: Int = 0,
+    val label: String = "",
+    @SerialName("value_display") val valueDisplay: String = "",
+    val date: String? = null,
+    @SerialName("activity_id") val activityId: Long? = null,
+    @SerialName("activity_name") val activityName: String = ""
+)
+
+@Serializable
+data class TrendInsight(
+    val title: String = "",
+    val detail: String = "",
+    val tag: String = "info" // positive | caution | info
+)
+
+@Serializable
+data class TrendsReport(
+    @SerialName("generated_at") val generatedAt: String = "",
+    val range: String = "7d",
+    @SerialName("start_date") val startDate: String = "",
+    @SerialName("end_date") val endDate: String = "",
+    val source: String = "analytics_engine",
+    @SerialName("from_cache") val fromCache: Boolean = false,
+    val kpis: TrendsKpis = TrendsKpis(),
+    @SerialName("recovery_series") val recoverySeries: List<RecoveryPoint> = emptyList(),
+    @SerialName("training_series") val trainingSeries: List<TrainingBucket> = emptyList(),
+    @SerialName("running_tolerance") val runningTolerance: RunningToleranceData? = null,
+    val acclimation: AcclimationData? = null,
+    @SerialName("personal_records") val personalRecords: List<PersonalRecordItem> = emptyList(),
+    val insights: List<TrendInsight> = emptyList()
+) {
+    fun sourceBadge(): String = when (source.lowercase()) {
+        "vertex_gemini", "gemini_api", "gemini" -> "Gemini AI"
+        else -> "Analytics Engine"
+    }
+}
+
+@Serializable
+data class ExerciseProgressPoint(
+    val date: String = "",
+    val label: String = "",
+    @SerialName("max_weight_kg") val maxWeightKg: Double = 0.0,
+    @SerialName("volume_kg") val volumeKg: Int = 0,
+    val sets: Int = 0,
+    val reps: Int = 0
+)
+
+@Serializable
+data class ExerciseProgression(
+    val name: String = "",
+    val category: String = "",
+    @SerialName("total_sets") val totalSets: Int = 0,
+    @SerialName("total_reps") val totalReps: Int = 0,
+    @SerialName("total_volume_kg") val totalVolumeKg: Int = 0,
+    @SerialName("pr_weight_kg") val prWeightKg: Double = 0.0,
+    @SerialName("latest_weight_kg") val latestWeightKg: Double = 0.0,
+    @SerialName("weight_delta_kg") val weightDeltaKg: Double = 0.0,
+    @SerialName("sessions_count") val sessionsCount: Int = 0,
+    val points: List<ExerciseProgressPoint> = emptyList()
+)
+
+@Serializable
+data class StrengthProgressionReport(
+    @SerialName("generated_at") val generatedAt: String = "",
+    val range: String = "12m",
+    val exercises: List<ExerciseProgression> = emptyList()
+)
+
+@Serializable
+data class StrengthSetEditItem(
+    @SerialName("set_number") val setNumber: Int,
+    val exercise: String,
+    val reps: Int,
+    @SerialName("weight_kg") val weightKg: Double = 0.0
+)
+
+@Serializable
+data class StrengthSetsUpdateRequest(
+    val sets: List<StrengthSetEditItem>
+)
+
+@Serializable
+data class StrengthSetsUpdateResponse(
+    val status: String = "",
+    @SerialName("activity_id") val activityId: Long? = null,
+    @SerialName("updated_sets_count") val updatedSetsCount: Int = 0,
+    @SerialName("last_strength") val lastStrength: LastStrengthData? = null,
+    val detail: String? = null
+)

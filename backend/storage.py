@@ -210,6 +210,33 @@ class SessionStore:
                 all_data[doc_id].update(patch)
                 self._write_local_all(all_data)
 
+    def save_cached_field(
+        self,
+        session_token: str,
+        field_name: str,
+        value: Any,
+        tokens_json_str: Optional[str] = None,
+    ) -> None:
+        doc_id = hash_session_token(session_token)
+        patch: Dict[str, Any] = {
+            field_name: value,
+            "updated_at": time.time(),
+        }
+        if tokens_json_str:
+            patch["encrypted_tokens"] = self.encrypt_tokens(tokens_json_str)
+
+        if self._use_firestore and self._firestore_client is not None:
+            self._firestore_client.collection(self._collection_name).document(doc_id).set(
+                patch, merge=True
+            )
+            return
+
+        with self._lock:
+            all_data = self._read_local_all()
+            if doc_id in all_data:
+                all_data[doc_id].update(patch)
+                self._write_local_all(all_data)
+
     def delete_session(self, session_token: str) -> None:
         doc_id = hash_session_token(session_token)
         if self._use_firestore and self._firestore_client is not None:

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
@@ -89,6 +90,7 @@ fun CoachTabContent(
     onRefinePlan: (feedback: String, target: String) -> Unit,
     onEditGoal: () -> Unit,
     onPushWorkout: (String) -> Unit,
+    onStartLiveStrength: (SuggestedStrengthWorkout) -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
@@ -375,6 +377,7 @@ fun CoachTabContent(
             isPushing = pushingType == "strength",
             pushedResult = pushedStrength,
             onPushToGarmin = { onPushWorkout("strength") },
+            onStartLiveWorkout = { onStartLiveStrength(coachPlan.strengthWorkout) },
             onOpenGarminUrl = onOpenGarminUrl
         )
     }
@@ -776,6 +779,7 @@ private fun SuggestedStrengthCard(
     isPushing: Boolean,
     pushedResult: PushWorkoutResponse?,
     onPushToGarmin: () -> Unit,
+    onStartLiveWorkout: () -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
@@ -847,6 +851,27 @@ private fun SuggestedStrengthCard(
                         lineHeight = 17.sp
                     )
                 }
+            }
+
+            OutlinedButton(
+                onClick = onStartLiveWorkout,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.emerald)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = palette.emerald,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Start Live Workout (Set Logger & Rest Timer)",
+                    color = palette.emerald,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
             }
 
             PushToGarminAction(

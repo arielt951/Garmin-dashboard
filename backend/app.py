@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import requests
@@ -22,6 +22,11 @@ from garminconnect import Garmin
 from garminconnect.exceptions import GarminConnectAuthenticationError
 from pydantic import BaseModel
 
+from analytics import (
+    fetch_strength_progression,
+    fetch_trends_report,
+    update_strength_activity_sets,
+)
 from coach import (
     default_training_profile,
     generate_coach_plan,
@@ -53,7 +58,7 @@ GARMIN_TOKENS_B64_FILE = os.getenv(
 CACHE_FILE = Path(os.getenv("CACHE_FILE", str(Path(__file__).parent / ".dashboard_cache.json")))
 PROFILE_FILE = Path(os.getenv("PROFILE_FILE", str(Path(__file__).parent / ".training_profile.json")))
 
-app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.1.0")
+app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -1102,6 +1107,17 @@ class RefineCoachRequest(BaseModel):
     target: str = "both"  # "run" | "strength" | "both"
 
 
+class StrengthSetEditItem(BaseModel):
+    set_number: int
+    exercise: str
+    reps: int
+    weight_kg: float = 0.0
+
+
+class StrengthSetsUpdateRequest(BaseModel):
+    sets: List[StrengthSetEditItem]
+
+
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -1147,10 +1163,11 @@ def health() -> Dict[str, Any]:
     store = _get_session_store()
     return {
         "status": "ok",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "multi_user": True,
         "firestore": store._use_firestore,
         "coach_enabled": True,
+        "trends_enabled": True,
     }
 
 
@@ -1622,6 +1639,217 @@ def post_refine_coach_plan(
     _cached_coach_plan = refined
     _cached_coach_at = time.time()
     return {**refined, "from_cache": False}
+
+
+_TRENDS_TTL = {"7d": 1800, "30d": 7200, "12m": 21600}
+_legacy_trends_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_legacy_progression_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+@app.get("/api/trends")
+def get_trends(
+    range: str = Query(default="7d", description="7d | 30d | 12m"),
+    force: bool = Query(default=False),
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    rk = range.strip().lower()
+    if rk not in ("7d", "30d", "12m"):
+        rk = "7d"
+    ttl = _TRENDS_TTL[rk]
+    cache_field = f"cached_trends_{rk}"
+    effective_tz = (tz or x_timezone or "").strip() or None
+    now_dt = _now_local(effective_tz)
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        now = time.time()
+        cached_entry = session.get(cache_field)
+        if (
+            not force
+            and isinstance(cached_entry, dict)
+            and isinstance(cached_entry.get("payload"), dict)
+            and (now - float(cached_entry.get("cached_at") or 0.0)) < ttl
+        ):
+            return {**cached_entry["payload"], "from_cache": True}
+
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            report = fetch_trends_report(user_client, rk, now_dt)
+            store.save_cached_field(
+                session_token=bearer,
+                field_name=cache_field,
+                value={"cached_at": time.time(), "payload": report},
+                tokens_json_str=_dump_client_tokens(user_client),
+            )
+            return {**report, "from_cache": False}
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Trends fetch (%s) failed", rk)
+            if isinstance(cached_entry, dict) and isinstance(cached_entry.get("payload"), dict):
+                return {**cached_entry["payload"], "from_cache": True, "stale": True}
+            raise HTTPException(status_code=502, detail=f"Trends fetch failed: {exc}") from exc
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    now = time.time()
+    cached = _legacy_trends_cache.get(rk)
+    if not force and cached and (now - cached[0]) < ttl:
+        return {**cached[1], "from_cache": True}
+
+    client = _init_garmin_client()
+    report = fetch_trends_report(client, rk, now_dt)
+    _legacy_trends_cache[rk] = (time.time(), report)
+    return {**report, "from_cache": False}
+
+
+@app.get("/api/strength/progression")
+def get_strength_progression(
+    range: str = Query(default="12m", description="30d | 12m"),
+    force: bool = Query(default=False),
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    rk = "12m" if range.strip().lower() == "12m" else "30d"
+    ttl = 7200 if rk == "12m" else 1800
+    cache_field = f"cached_strength_prog_{rk}"
+    effective_tz = (tz or x_timezone or "").strip() or None
+    now_dt = _now_local(effective_tz)
+    bearer = _extract_bearer(authorization)
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+
+        now = time.time()
+        cached_entry = session.get(cache_field)
+        if (
+            not force
+            and isinstance(cached_entry, dict)
+            and isinstance(cached_entry.get("payload"), dict)
+            and (now - float(cached_entry.get("cached_at") or 0.0)) < ttl
+        ):
+            return {**cached_entry["payload"], "from_cache": True}
+
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            prog = fetch_strength_progression(user_client, rk, now_dt)
+            store.save_cached_field(
+                session_token=bearer,
+                field_name=cache_field,
+                value={"cached_at": time.time(), "payload": prog},
+                tokens_json_str=_dump_client_tokens(user_client),
+            )
+            return {**prog, "from_cache": False}
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Strength progression fetch (%s) failed", rk)
+            if isinstance(cached_entry, dict) and isinstance(cached_entry.get("payload"), dict):
+                return {**cached_entry["payload"], "from_cache": True}
+            raise HTTPException(status_code=502, detail=f"Strength progression failed: {exc}") from exc
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    now = time.time()
+    cached = _legacy_progression_cache.get(rk)
+    if not force and cached and (now - cached[0]) < ttl:
+        return {**cached[1], "from_cache": True}
+
+    client = _init_garmin_client()
+    prog = fetch_strength_progression(client, rk, now_dt)
+    _legacy_progression_cache[rk] = (time.time(), prog)
+    return {**prog, "from_cache": False}
+
+
+@app.post("/api/strength/{activity_id}/sets")
+def post_update_strength_sets(
+    activity_id: int,
+    req: StrengthSetsUpdateRequest,
+    tz: Optional[str] = Query(default=None),
+    x_timezone: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    if not req.sets:
+        raise HTTPException(status_code=400, detail="At least one edited set is required.")
+    effective_tz = (tz or x_timezone or "").strip() or None
+    bearer = _extract_bearer(authorization)
+    edits_dicts = [s.model_dump() for s in req.sets]
+
+    if bearer:
+        store = _get_session_store()
+        session = store.get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            res = update_strength_activity_sets(user_client, activity_id, edits_dicts)
+            # Refresh cached dashboard last_strength if it matches this activity
+            cached_dash = session.get("cached_dashboard")
+            updated_strength = None
+            if isinstance(cached_dash, dict):
+                ls = cached_dash.get("last_strength") or {}
+                if ls.get("id") == activity_id:
+                    fake_act = {
+                        "activityId": activity_id,
+                        "activityName": ls.get("name"),
+                        "startTimeLocal": ls.get("start_time"),
+                        "duration": ls.get("duration_seconds"),
+                        "averageHR": ls.get("avg_hr_bpm"),
+                        "maxHR": ls.get("max_hr_bpm"),
+                        "calories": ls.get("calories"),
+                    }
+                    updated_strength = _summarize_strength_workout(fake_act, res["raw_sets"])
+                    cached_dash = {**cached_dash, "last_strength": updated_strength}
+                store.update_tokens_and_cache(
+                    session_token=bearer,
+                    tokens_json_str=_dump_client_tokens(user_client),
+                    cached_dashboard=cached_dash,
+                    cached_at=float(session.get("cached_at") or time.time()),
+                )
+            return {
+                "status": "ok",
+                "activity_id": activity_id,
+                "updated_sets_count": res["updated_sets_count"],
+                "last_strength": updated_strength,
+            }
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed updating Garmin strength sets for %s", activity_id)
+            raise HTTPException(status_code=502, detail=f"Garmin set update failed: {exc}") from exc
+
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and os.getenv("K_SERVICE"):
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+
+    client = _init_garmin_client()
+    res = update_strength_activity_sets(client, activity_id, edits_dicts)
+    return {
+        "status": "ok",
+        "activity_id": activity_id,
+        "updated_sets_count": res["updated_sets_count"],
+    }
 
 
 @app.post("/api/coach/push-workout")
