@@ -158,8 +158,10 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 ---
 
 ## Security & Privacy
-- **No passwords stored:** Multi-user login authenticates with Garmin once, discards the password, and stores only **Fernet-encrypted** OAuth tokens in Firestore keyed by a SHA-256 hash of the user's Bearer session token.
-- **Explicit Garmin Writes Only:** Background dashboard syncs are read-only; workouts are only uploaded/scheduled to Garmin Connect when you explicitly tap **Send to Garmin Watch** in the **Coach** tab.
+- **No passwords stored:** Multi-user login authenticates with Garmin once, discards the password, and stores only **Fernet-encrypted** OAuth tokens in Firestore keyed by a SHA-256 hash of the user's Bearer session token (fails closed on Cloud Run if `TOKEN_ENCRYPTION_KEY` is missing).
+- **Android Hardening:** Session tokens & API keys are encrypted at rest with **Android Keystore (AES-256-GCM)**, cloud backups (`allowBackup=false`) and cleartext HTTP (`usesCleartextTraffic=false`) are disabled, and external links are strictly restricted to `https://connect.garmin.com`.
+- **Rate Limiting & Optional Access Gate:** Built-in per-IP login/MFA limits, per-user daily AI Coach caps (`AI_DAILY_LIMIT`), and optional `INVITE_CODE` / `ALLOWED_EMAILS` env vars on Cloud Run.
+- **Explicit Garmin Writes Only:** Background dashboard syncs are read-only; workouts and strength set corrections are only written to Garmin Connect when explicitly triggered by the user.
 - **Zero secrets in Git:** `.gitignore` excludes `.env`, `.garminconnect*`, `*garmin_tokens*`, `.local_sessions.json`, `*.jks`, `release-signing.properties`, and `*.apk`.
 
 ---

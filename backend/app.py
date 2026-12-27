@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -8,14 +9,15 @@ import secrets
 import tempfile
 import threading
 import time
+from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from garminconnect import Garmin
@@ -45,6 +47,17 @@ logger = logging.getLogger("garmin-dashboard")
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "900"))  # 15 min default
 COACH_CACHE_TTL_SECONDS = int(os.getenv("COACH_CACHE_TTL_SECONDS", "14400"))  # 4h default
 FORCE_MIN_INTERVAL_SECONDS = int(os.getenv("FORCE_MIN_INTERVAL_SECONDS", "60"))
+AI_DAILY_LIMIT = int(os.getenv("AI_DAILY_LIMIT", "15"))
+INVITE_CODE = os.getenv("INVITE_CODE", "").strip()
+ALLOWED_EMAILS = {
+    e.strip().lower()
+    for e in os.getenv("ALLOWED_EMAILS", "").split(",")
+    if e.strip()
+}
+IS_CLOUD_RUN = bool(os.getenv("K_SERVICE"))
+CORS_ORIGINS = [
+    o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
+]
 API_KEY = os.getenv("DASHBOARD_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
@@ -58,13 +71,74 @@ GARMIN_TOKENS_B64_FILE = os.getenv(
 CACHE_FILE = Path(os.getenv("CACHE_FILE", str(Path(__file__).parent / ".dashboard_cache.json")))
 PROFILE_FILE = Path(os.getenv("PROFILE_FILE", str(Path(__file__).parent / ".training_profile.json")))
 
-app = FastAPI(title="Garmin Pixel Live Dashboard API", version="2.2.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["*"],
+app = FastAPI(
+    title="Garmin Pixel Live Dashboard API",
+    version="2.2.1",
+    docs_url=None if IS_CLOUD_RUN else "/docs",
+    redoc_url=None if IS_CLOUD_RUN else "/redoc",
+    openapi_url=None if IS_CLOUD_RUN else "/openapi.json",
 )
+if CORS_ORIGINS or not IS_CLOUD_RUN:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS or ["http://localhost", "http://127.0.0.1"],
+        allow_methods=["GET", "POST", "PUT"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Timezone"],
+    )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+class _RateLimiter:
+    """Thread-safe sliding-window in-memory rate limiter."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._hits: Dict[str, Deque[float]] = {}
+
+    def check(self, key: str, max_requests: int, window_seconds: int, error_msg: str) -> None:
+        now = time.time()
+        cutoff = now - window_seconds
+        with self._lock:
+            dq = self._hits.get(key)
+            if dq is None:
+                dq = deque()
+                self._hits[key] = dq
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= max_requests:
+                raise HTTPException(status_code=429, detail=error_msg)
+            dq.append(now)
+            # Occasional memory pruning if many keys accumulate
+            if len(self._hits) > 2000:
+                stale = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
+                for k in stale:
+                    self._hits.pop(k, None)
+
+
+_rate_limiter = _RateLimiter()
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _rate_key_for_user(bearer: Optional[str], request: Request) -> str:
+    if bearer:
+        return "u:" + hashlib.sha256(bearer.encode("utf-8")).hexdigest()[:16]
+    return "ip:" + _client_ip(request)
 
 _client_lock = threading.Lock()
 _cache_lock = threading.Lock()
@@ -1077,6 +1151,7 @@ class LoginRequest(BaseModel):
     email: str
     password: str
     tz: Optional[str] = None
+    invite_code: Optional[str] = None
 
 
 class MfaRequest(BaseModel):
@@ -1163,20 +1238,40 @@ def health() -> Dict[str, Any]:
     store = _get_session_store()
     return {
         "status": "ok",
-        "version": "2.2.0",
+        "version": "2.2.1",
         "multi_user": True,
         "firestore": store._use_firestore,
         "coach_enabled": True,
         "trends_enabled": True,
+        "invite_required": bool(INVITE_CODE),
     }
 
 
 @app.post("/api/auth/login")
-def auth_login(req: LoginRequest) -> Dict[str, Any]:
+def auth_login(req: LoginRequest, request: Request) -> Dict[str, Any]:
+    ip = _client_ip(request)
+    _rate_limiter.check(
+        f"login:{ip}",
+        max_requests=5,
+        window_seconds=60,
+        error_msg="Too many login attempts. Please wait a minute and try again.",
+    )
+
     email = req.email.strip()
     password = req.password
     if not email or not password:
         raise HTTPException(status_code=400, detail="Email and password are required")
+
+    if ALLOWED_EMAILS and email.lower() not in ALLOWED_EMAILS:
+        raise HTTPException(
+            status_code=403,
+            detail="This server is private. Ask the owner to add your email.",
+        )
+
+    if INVITE_CODE:
+        supplied = (req.invite_code or "").strip()
+        if not supplied or not hmac.compare_digest(supplied, INVITE_CODE):
+            raise HTTPException(status_code=403, detail="invite_code_required")
 
     try:
         client = Garmin(email=email, password=password, return_on_mfa=True)
@@ -1196,6 +1291,7 @@ def auth_login(req: LoginRequest) -> Dict[str, Any]:
                 "state": state,
                 "email": email,
                 "tz": req.tz,
+                "attempts": 0,
                 "expires": time.time() + 300,
             }
         return {"status": "mfa_required", "mfa_ticket": ticket}
@@ -1237,13 +1333,25 @@ def auth_login(req: LoginRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/auth/mfa")
-def auth_mfa(req: MfaRequest) -> Dict[str, Any]:
+def auth_mfa(req: MfaRequest, request: Request) -> Dict[str, Any]:
+    ip = _client_ip(request)
+    _rate_limiter.check(
+        f"mfa:{ip}",
+        max_requests=6,
+        window_seconds=300,
+        error_msg="Too many MFA attempts. Please sign in again shortly.",
+    )
+    ticket_key = req.mfa_ticket.strip()
     with _mfa_lock:
         _prune_expired_mfa()
-        entry = _pending_mfa.pop(req.mfa_ticket.strip(), None)
-
-    if not entry:
-        raise HTTPException(status_code=400, detail="MFA session expired. Please sign in again.")
+        entry = _pending_mfa.get(ticket_key)
+        if not entry:
+            raise HTTPException(status_code=400, detail="MFA session expired. Please sign in again.")
+        entry["attempts"] = int(entry.get("attempts") or 0) + 1
+        if entry["attempts"] > 3:
+            _pending_mfa.pop(ticket_key, None)
+            raise HTTPException(status_code=400, detail="Too many incorrect codes. Please sign in again.")
+        _pending_mfa.pop(ticket_key, None)
 
     client: Garmin = entry["client"]
     state = entry["state"]
@@ -1474,6 +1582,7 @@ def update_training_profile(
 
 @app.get("/api/coach/plan")
 def get_coach_plan(
+    request: Request,
     force: bool = Query(default=False, description="Force fresh AI workout generation"),
     tz: Optional[str] = Query(default=None),
     x_timezone: Optional[str] = Header(default=None),
@@ -1485,6 +1594,10 @@ def get_coach_plan(
     now_dt = _now_local(effective_tz)
     today_iso = now_dt.date().isoformat()
     bearer = _extract_bearer(authorization)
+    if force:
+        ukey = _rate_key_for_user(bearer, request)
+        _rate_limiter.check(f"ai_burst:{ukey}", 3, 60, "Please wait a moment before regenerating again.")
+        _rate_limiter.check(f"ai_day:{ukey}", AI_DAILY_LIMIT, 86400, "Daily AI Coach limit reached. Try again tomorrow.")
 
     if bearer:
         store = _get_session_store()
@@ -1571,6 +1684,7 @@ def get_coach_plan(
 @app.post("/api/coach/refine")
 def post_refine_coach_plan(
     req: RefineCoachRequest,
+    request: Request,
     tz: Optional[str] = Query(default=None),
     x_timezone: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -1584,6 +1698,9 @@ def post_refine_coach_plan(
     effective_tz = (tz or x_timezone or "").strip() or None
     now_dt = _now_local(effective_tz)
     bearer = _extract_bearer(authorization)
+    ukey = _rate_key_for_user(bearer, request)
+    _rate_limiter.check(f"ai_burst:{ukey}", 3, 60, "Please wait a moment before sending another tweak.")
+    _rate_limiter.check(f"ai_day:{ukey}", AI_DAILY_LIMIT, 86400, "Daily AI Coach limit reached. Try again tomorrow.")
 
     if bearer:
         store = _get_session_store()
@@ -1648,6 +1765,7 @@ _legacy_progression_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 
 @app.get("/api/trends")
 def get_trends(
+    request: Request,
     range: str = Query(default="7d", description="7d | 30d | 12m"),
     force: bool = Query(default=False),
     tz: Optional[str] = Query(default=None),
@@ -1663,6 +1781,8 @@ def get_trends(
     effective_tz = (tz or x_timezone or "").strip() or None
     now_dt = _now_local(effective_tz)
     bearer = _extract_bearer(authorization)
+    if force:
+        _rate_limiter.check(f"trends:{_rate_key_for_user(bearer, request)}", 6, 3600, "Hourly trends refresh limit reached.")
 
     if bearer:
         store = _get_session_store()
@@ -1784,6 +1904,7 @@ def get_strength_progression(
 def post_update_strength_sets(
     activity_id: int,
     req: StrengthSetsUpdateRequest,
+    request: Request,
     tz: Optional[str] = Query(default=None),
     x_timezone: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -1793,6 +1914,7 @@ def post_update_strength_sets(
         raise HTTPException(status_code=400, detail="At least one edited set is required.")
     effective_tz = (tz or x_timezone or "").strip() or None
     bearer = _extract_bearer(authorization)
+    _rate_limiter.check(f"write:{_rate_key_for_user(bearer, request)}", 10, 3600, "Hourly Garmin write limit reached.")
     edits_dicts = [s.model_dump() for s in req.sets]
 
     if bearer:
@@ -1855,6 +1977,7 @@ def post_update_strength_sets(
 @app.post("/api/coach/push-workout")
 def push_coach_workout(
     req: PushWorkoutRequest,
+    request: Request,
     tz: Optional[str] = Query(default=None),
     x_timezone: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -1869,6 +1992,7 @@ def push_coach_workout(
     explicit_date = (req.schedule_date or "").strip()[:10]
     today_iso = now_dt.date().isoformat()
     bearer = _extract_bearer(authorization)
+    _rate_limiter.check(f"write:{_rate_key_for_user(bearer, request)}", 10, 3600, "Hourly Garmin write limit reached.")
 
     if bearer:
         store = _get_session_store()

@@ -71,8 +71,8 @@ object DashboardStore {
             StoredState(
                 config = DashboardConfig(
                     serverUrl = prefs[KEY_SERVER_URL].orEmpty(),
-                    apiKey = prefs[KEY_API_KEY].orEmpty(),
-                    sessionToken = prefs[KEY_SESSION_TOKEN].orEmpty(),
+                    apiKey = TokenCrypto.decrypt(prefs[KEY_API_KEY]),
+                    sessionToken = TokenCrypto.decrypt(prefs[KEY_SESSION_TOKEN]),
                     userEmail = prefs[KEY_USER_EMAIL].orEmpty(),
                     refreshMinutes = prefs[KEY_REFRESH_MINUTES] ?: 30,
                     weeklyRunsGoal = prefs[KEY_WEEKLY_RUNS_GOAL] ?: 2,
@@ -98,7 +98,7 @@ object DashboardStore {
         val cleanUrl = url.trim().trimEnd('/')
         context.applicationContext.dashboardDataStore.edit { prefs ->
             prefs[KEY_SERVER_URL] = cleanUrl
-            prefs[KEY_API_KEY] = apiKey.trim()
+            prefs[KEY_API_KEY] = TokenCrypto.encrypt(apiKey.trim())
             prefs[KEY_REFRESH_MINUTES] = refreshMinutes.coerceIn(15, 180)
             prefs[KEY_WEEKLY_RUNS_GOAL] = weeklyRunsGoal.coerceIn(0, 14)
             prefs[KEY_WEEKLY_STRENGTH_GOAL] = weeklyStrengthGoal.coerceIn(0, 14)
@@ -113,7 +113,7 @@ object DashboardStore {
         initialSnapshot: DashboardSnapshot? = null
     ) {
         context.applicationContext.dashboardDataStore.edit { prefs ->
-            prefs[KEY_SESSION_TOKEN] = sessionToken.trim()
+            prefs[KEY_SESSION_TOKEN] = TokenCrypto.encrypt(sessionToken.trim())
             prefs[KEY_USER_EMAIL] = email.trim()
             if (customServerUrl != null) {
                 prefs[KEY_SERVER_URL] = customServerUrl.trim().trimEnd('/')

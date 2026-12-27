@@ -15,11 +15,14 @@ logger = logging.getLogger("garmin-dashboard.storage")
 
 def _build_fernet() -> Fernet:
     raw_secret = os.getenv("TOKEN_ENCRYPTION_KEY", "").strip()
-    if not raw_secret:
-        # Derive a fallback key for local dev only; production Cloud Run should always set TOKEN_ENCRYPTION_KEY
+    if os.getenv("K_SERVICE"):
+        if not raw_secret or len(raw_secret) < 16 or raw_secret == "change-me-to-a-long-random-secret":
+            raise RuntimeError(
+                "TOKEN_ENCRYPTION_KEY must be configured (>= 16 chars) on Cloud Run; refusing to start with fallback key."
+            )
+    elif not raw_secret:
+        # Local development fallback only (never allowed on Cloud Run)
         raw_secret = os.getenv("DASHBOARD_API_KEY", "").strip() or "local-dev-insecure-fallback-key"
-        if os.getenv("K_SERVICE"):
-            logger.warning("TOKEN_ENCRYPTION_KEY is not set on Cloud Run! Set it as a secret.")
     digest = hashlib.sha256(raw_secret.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

@@ -203,6 +203,7 @@ private fun GarminDashboardApp(
 
     var loginLoading by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
+    var inviteRequired by remember { mutableStateOf(false) }
     var pendingMfaTicket by remember { mutableStateOf<String?>(null) }
     var pendingEmail by remember { mutableStateOf("") }
 
@@ -237,20 +238,26 @@ private fun GarminDashboardApp(
             isLoading = loginLoading,
             errorMessage = loginError ?: stored?.lastError,
             mfaTicket = pendingMfaTicket,
+            inviteRequired = inviteRequired,
             defaultServerUrl = BuildConfig.DEFAULT_BACKEND_URL,
             initialCustomUrl = serverUrl,
-            onSubmitCredentials = { email, password, customUrl ->
+            onSubmitCredentials = { email, password, customUrl, inviteCode ->
                 scope.launch {
                     loginLoading = true
                     loginError = null
                     pendingEmail = email
-                    when (val outcome = DashboardRepository.loginWithGarmin(context, email, password, customUrl)) {
+                    when (val outcome = DashboardRepository.loginWithGarmin(context, email, password, customUrl, inviteCode)) {
                         is LoginOutcome.Success -> {
                             pendingMfaTicket = null
+                            inviteRequired = false
                             loginError = null
                         }
                         is LoginOutcome.MfaRequired -> {
                             pendingMfaTicket = outcome.mfaTicket
+                        }
+                        is LoginOutcome.InviteRequired -> {
+                            inviteRequired = true
+                            loginError = "This server requires an invite code from the owner."
                         }
                         is LoginOutcome.Error -> {
                             loginError = outcome.message
@@ -267,7 +274,12 @@ private fun GarminDashboardApp(
                     when (val outcome = DashboardRepository.verifyMfaCode(context, ticket, code, pendingEmail, customUrl)) {
                         is LoginOutcome.Success -> {
                             pendingMfaTicket = null
+                            inviteRequired = false
                             loginError = null
+                        }
+                        is LoginOutcome.InviteRequired -> {
+                            inviteRequired = true
+                            loginError = "This server requires an invite code."
                         }
                         is LoginOutcome.Error -> {
                             loginError = outcome.message
@@ -305,7 +317,12 @@ private fun GarminDashboardApp(
 
     val openGarminUrl: (String) -> Unit = { url ->
         runCatching {
-            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val parsed = Uri.parse(url.trim())
+            val validGarminHost = parsed.scheme.equals("https", ignoreCase = true) &&
+                (parsed.host.equals("connect.garmin.com", ignoreCase = true) ||
+                    parsed.host?.endsWith(".garmin.com", ignoreCase = true) == true)
+            require(validGarminHost) { "Blocked non-Garmin URL." }
+            val viewIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(viewIntent)

@@ -219,7 +219,8 @@ data class DashboardSnapshot(
 data class LoginRequest(
     val email: String,
     val password: String,
-    val tz: String? = null
+    val tz: String? = null,
+    @SerialName("invite_code") val inviteCode: String? = null
 )
 
 @Serializable

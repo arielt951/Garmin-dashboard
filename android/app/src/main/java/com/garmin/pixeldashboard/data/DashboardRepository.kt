@@ -2,6 +2,7 @@ package com.garmin.pixeldashboard.data
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import com.garmin.pixeldashboard.BuildConfig
 import com.garmin.pixeldashboard.widget.GarminCompactWidget
 import com.garmin.pixeldashboard.widget.GarminFullWidget
 import com.garmin.pixeldashboard.worker.DashboardSyncWorker
@@ -18,11 +19,27 @@ import java.util.concurrent.TimeUnit
 sealed class LoginOutcome {
     data class Success(val email: String, val snapshot: DashboardSnapshot?) : LoginOutcome()
     data class MfaRequired(val mfaTicket: String) : LoginOutcome()
+    data object InviteRequired : LoginOutcome()
     data class Error(val message: String) : LoginOutcome()
 }
 
 object DashboardRepository {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+    private fun validateBackendUrl(url: String): String? {
+        val clean = url.trim().trimEnd('/')
+        if (clean.isBlank()) return "Backend URL is not configured."
+        val isHttps = clean.startsWith("https://", ignoreCase = true)
+        val isDebugLocal = BuildConfig.DEBUG && (
+            clean.startsWith("http://localhost", ignoreCase = true) ||
+                clean.startsWith("http://127.0.0.1", ignoreCase = true) ||
+                clean.startsWith("http://10.0.2.2", ignoreCase = true)
+            )
+        if (!isHttps && !isDebugLocal) {
+            return "Backend URL must use HTTPS to protect your Garmin credentials."
+        }
+        return null
+    }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -38,16 +55,22 @@ object DashboardRepository {
         context: Context,
         email: String,
         password: String,
-        customServerUrl: String = ""
+        customServerUrl: String = "",
+        inviteCode: String = ""
     ): LoginOutcome = withContext(Dispatchers.IO) {
         val state = DashboardStore.getState(context)
         val baseUrl = customServerUrl.trim().trimEnd('/').ifBlank { state.config.effectiveServerUrl() }
-        if (baseUrl.isBlank()) {
-            return@withContext LoginOutcome.Error("Backend URL is not configured.")
+        validateBackendUrl(baseUrl)?.let { err ->
+            return@withContext LoginOutcome.Error(err)
         }
 
         val payload = DashboardStore.json.encodeToString(
-            LoginRequest(email = email.trim(), password = password, tz = localTzId())
+            LoginRequest(
+                email = email.trim(),
+                password = password,
+                tz = localTzId(),
+                inviteCode = inviteCode.trim().ifBlank { null }
+            )
         )
         val request = Request.Builder()
             .url("$baseUrl/api/auth/login")
@@ -62,6 +85,9 @@ object DashboardRepository {
                 }.getOrNull()
 
                 if (!resp.isSuccessful) {
+                    if (resp.code == 403 && (parsed?.detail == "invite_code_required" || body.contains("invite_code_required"))) {
+                        return@use LoginOutcome.InviteRequired
+                    }
                     val msg = parsed?.detail ?: "Login failed (HTTP ${resp.code})"
                     return@use LoginOutcome.Error(msg)
                 }
@@ -166,8 +192,7 @@ object DashboardRepository {
     ): Result<DashboardSnapshot> = withContext(Dispatchers.IO) {
         val state = DashboardStore.getState(context)
         val baseUrl = state.config.effectiveServerUrl()
-        if (baseUrl.isBlank()) {
-            val err = "Backend URL is not configured."
+        validateBackendUrl(baseUrl)?.let { err ->
             DashboardStore.saveError(context, err)
             refreshAllWidgets(context)
             return@withContext Result.failure(IllegalStateException(err))

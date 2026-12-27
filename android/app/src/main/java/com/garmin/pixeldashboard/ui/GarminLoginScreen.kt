@@ -55,9 +55,10 @@ fun GarminLoginScreen(
     isLoading: Boolean,
     errorMessage: String?,
     mfaTicket: String?,
+    inviteRequired: Boolean = false,
     defaultServerUrl: String,
     initialCustomUrl: String,
-    onSubmitCredentials: (email: String, password: String, customUrl: String) -> Unit,
+    onSubmitCredentials: (email: String, password: String, customUrl: String, inviteCode: String) -> Unit,
     onSubmitMfa: (code: String, customUrl: String) -> Unit,
     onCancelMfa: () -> Unit,
     onUseLegacyApiKey: (url: String, apiKey: String) -> Unit
@@ -67,6 +68,7 @@ fun GarminLoginScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var inviteCode by remember { mutableStateOf("") }
     var mfaCode by remember { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
     var customUrl by remember { mutableStateOf(initialCustomUrl) }
@@ -162,9 +164,19 @@ fun GarminLoginScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (inviteRequired) {
+                        OutlinedTextField(
+                            value = inviteCode,
+                            onValueChange = { inviteCode = it },
+                            label = { Text("Server Invite Code") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     Button(
-                        onClick = { onSubmitCredentials(email.trim(), password, customUrl.trim()) },
-                        enabled = !isLoading && email.isNotBlank() && password.isNotBlank(),
+                        onClick = { onSubmitCredentials(email.trim(), password, customUrl.trim(), inviteCode.trim()) },
+                        enabled = !isLoading && email.isNotBlank() && password.isNotBlank() && (!inviteRequired || inviteCode.isNotBlank()),
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
