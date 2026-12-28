@@ -54,6 +54,7 @@ object DashboardStore {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+        encodeDefaults = true
     }
 
     fun stateFlow(context: Context): Flow<StoredState> =

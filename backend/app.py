@@ -1550,6 +1550,14 @@ def update_training_profile(
     bearer = _extract_bearer(authorization)
 
     patch = req.model_dump(exclude_none=True)
+    # Full PUT from the Android Goal Sheet may omit fields that match client defaults (e.g. strength_style='functional_blocks').
+    # When goal_race is supplied, treat omitted fields as reset to defaults rather than keeping stale values.
+    if "goal_race" in patch:
+        patch.setdefault("strength_style", "functional_blocks")
+        patch.setdefault("weekly_runs_goal", 2)
+        patch.setdefault("weekly_strength_goal", 3)
+        patch.setdefault("target_time", "")
+        patch.setdefault("notes", "")
 
     if bearer:
         store = _get_session_store()

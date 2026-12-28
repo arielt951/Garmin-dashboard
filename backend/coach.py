@@ -378,37 +378,50 @@ def _call_gemini_json(system_prompt: str, user_prompt: str) -> Tuple[Optional[Di
                 f"https://{host}/v1/projects/{project}"
                 f"/locations/{loc}/publishers/google/models/{model_id}:generateContent"
             )
-            try:
-                resp = requests.post(
-                    url,
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=35,
-                )
-                if resp.status_code == 200:
-                    parts = (
-                        resp.json()
-                        .get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [])
+            for attempt in range(2):
+                try:
+                    resp = requests.post(
+                        url,
+                        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                        json=payload,
+                        timeout=35,
                     )
-                    # Gemini 3 thinking models may return thought parts before the JSON text part
-                    text = "".join(
-                        p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
-                    )
-                    parsed = _parse_json_block(text)
-                    if parsed:
-                        logger.info("Vertex AI Coach generated plan via %s (%s)", model_id, loc)
-                        return parsed, "vertex_gemini"
-                    logger.warning("Vertex AI (%s) returned unparseable JSON: %s", model_id, text[:200])
-                else:
-                    logger.warning(
-                        "Vertex AI (%s @ %s) returned %s: %s", model_id, loc, resp.status_code, resp.text[:220]
-                    )
-                    if resp.status_code == 401:
+                    if resp.status_code == 200:
+                        parts = (
+                            resp.json()
+                            .get("candidates", [{}])[0]
+                            .get("content", {})
+                            .get("parts", [])
+                        )
+                        # Gemini 3 thinking models may return thought parts before the JSON text part
+                        text = "".join(
+                            p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
+                        )
+                        parsed = _parse_json_block(text)
+                        if parsed:
+                            logger.info("Vertex AI Coach generated plan via %s (%s)", model_id, loc)
+                            return parsed, "vertex_gemini"
+                        logger.warning("Vertex AI (%s) returned unparseable JSON: %s", model_id, text[:200])
                         break
-            except Exception as exc:
-                logger.warning("Vertex AI (%s @ %s) call failed: %s", model_id, loc, exc)
+                    else:
+                        logger.warning(
+                            "Vertex AI (%s @ %s, try %d) returned %s: %s",
+                            model_id,
+                            loc,
+                            attempt + 1,
+                            resp.status_code,
+                            resp.text[:220],
+                        )
+                        if resp.status_code == 401:
+                            return None, None
+                        if resp.status_code in (403, 429, 500, 503) and attempt == 0:
+                            import time as _time
+                            _time.sleep(0.5)
+                            continue
+                        break
+                except Exception as exc:
+                    logger.warning("Vertex AI (%s @ %s) call failed: %s", model_id, loc, exc)
+                    break
 
     return None, None
 
