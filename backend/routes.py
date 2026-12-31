@@ -413,6 +413,7 @@ def _edge_weight(
     avoid_crossings: bool,
     penalized_edges: Optional[Set[Tuple[int, int]]] = None,
     edge_pair: Optional[Tuple[int, int]] = None,
+    in_penalized_corridor: bool = False,
 ) -> float:
     is_beach = bool(flags & 1)
     is_scenic = bool(flags & 2)
@@ -431,9 +432,11 @@ def _edge_weight(
     else:
         mult = 1.15
 
-    # Penalize reused edges on loop return legs so we create nice loops instead of retracing busy streets
+    # Strongly discourage retracing already-run edges or hugging the same corridor so round trips stay circular
     if penalized_edges and edge_pair and edge_pair in penalized_edges:
-        mult *= 1.45 if (prefer_beach and is_beach) else 3.2
+        mult *= 8.0
+    elif in_penalized_corridor:
+        mult *= 2.8
 
     crossing_pen = 0.0
     if avoid_crossings:
@@ -445,6 +448,30 @@ def _edge_weight(
     return dist_m * mult + crossing_pen
 
 
+def _corridor_cells(
+    graph: Dict[str, Any],
+    node_path: List[int],
+    exclude_endpoints_m: float = 180.0,
+    step: float = 0.0012,
+) -> Set[Tuple[int, int]]:
+    """Build ~130m spatial grid cells along the middle of a path to push return legs into a wide circular loop."""
+    if len(node_path) < 4:
+        return set()
+    nodes = graph["nodes"]
+    c_start = nodes[node_path[0]]
+    c_end = nodes[node_path[-1]]
+    cells: Set[Tuple[int, int]] = set()
+    for nid in node_path[1:-1]:
+        lat, lon = nodes[nid]
+        if (
+            haversine_m(lat, lon, c_start[0], c_start[1]) < exclude_endpoints_m
+            or haversine_m(lat, lon, c_end[0], c_end[1]) < exclude_endpoints_m
+        ):
+            continue
+        cells.add(_grid_cell(lat, lon, step))
+    return cells
+
+
 def _dijkstra_tree(
     graph: Dict[str, Any],
     start_node: int,
@@ -453,9 +480,11 @@ def _dijkstra_tree(
     avoid_crossings: bool,
     target_node: Optional[int] = None,
     penalized_edges: Optional[Set[Tuple[int, int]]] = None,
+    penalized_cells: Optional[Set[Tuple[int, int]]] = None,
 ) -> Tuple[Dict[int, float], Dict[int, float], Dict[int, int]]:
     """Run runner-weighted Dijkstra, returning (cost_map, actual_dist_map, parent_map)."""
     adj = graph["adj"]
+    nodes = graph["nodes"]
     maj = graph["major_crossings"]
     minc = graph["minor_crossings"]
 
@@ -477,8 +506,13 @@ def _dijkstra_tree(
             if new_adist > max_actual_dist_m * 1.15:
                 continue
             pair = (u, v) if u < v else (v, u)
+            in_corr = False
+            if penalized_cells:
+                cv = nodes.get(v)
+                if cv is not None and _grid_cell(cv[0], cv[1], 0.0012) in penalized_cells:
+                    in_corr = True
             w = _edge_weight(
-                d_m, flags, v, maj, minc, prefer_beach, avoid_crossings, penalized_edges, pair
+                d_m, flags, v, maj, minc, prefer_beach, avoid_crossings, penalized_edges, pair, in_corr
             )
             nc = cost + w
             if nc < best_cost.get(v, 1e18):
@@ -525,6 +559,8 @@ def _evaluate_route(
     beach_m = 0.0
     scenic_m = 0.0
     car_free_m = 0.0
+    retrace_m = 0.0
+    seen_edges: Set[Tuple[int, int]] = set()
     major_x = 0
     minor_x = 0
     crossing_coords: List[List[float]] = []
@@ -545,6 +581,11 @@ def _evaluate_route(
             cu, cv = nodes[u], nodes[v]
             d_m = haversine_m(cu[0], cu[1], cv[0], cv[1])
         total_m += d_m
+        epair = (u, v) if u < v else (v, u)
+        if epair in seen_edges:
+            retrace_m += d_m
+        else:
+            seen_edges.add(epair)
         if flags & 1:
             beach_m += d_m
         if flags & 2:
@@ -566,12 +607,13 @@ def _evaluate_route(
     beach_pct = int(round(100.0 * beach_m / max(1.0, total_m)))
     scenic_pct = int(round(100.0 * max(beach_m, scenic_m) / max(1.0, total_m)))
     car_free_pct = int(round(100.0 * car_free_m / max(1.0, total_m)))
+    retrace_pct = int(round(100.0 * retrace_m / max(1.0, total_m)))
     total_crossings = major_x + minor_x
     crossings_per_km = total_crossings / max(0.5, dist_km)
     dist_err_frac = abs(total_m - target_m) / max(500.0, target_m)
 
-    # 0-100 runner quality score
-    score = 52.0
+    # 0-100 runner quality score (strongly favors circularity over back-and-forth retracing)
+    score = 54.0
     if prefer_beach:
         score += beach_pct * 0.36
     score += car_free_pct * 0.22
@@ -581,6 +623,7 @@ def _evaluate_route(
     else:
         score -= crossings_per_km * 1.5
     score -= dist_err_frac * 45.0
+    score -= retrace_pct * 1.15
     score_int = int(max(15, min(99, round(score))))
 
     # Simplify coordinate list cleanly (keep every ~15-20m or sharp turn so JSON stays fast & crisp)
@@ -615,6 +658,7 @@ def _evaluate_route(
         "minor_crossings": minor_x,
         "beach_percent": beach_pct,
         "car_free_percent": car_free_pct,
+        "retrace_percent": retrace_pct,
         "score": score_int,
         "summary": summary,
         "points": coords,
@@ -810,7 +854,7 @@ def plan_running_routes(
                     candidates.append(ev)
 
     elif clean_mode == "round_trip" and has_via and via_node is not None:
-        # CASE 4: Round Trip Start -> Middle Waypoint -> (Optional Scenic Extension) -> Start
+        # CASE 4: Circular Round Trip Start -> Middle Waypoint -> (Side Swing) -> Start
         _, dist1_map, p1 = _dijkstra_tree(
             graph, start_node, max(target_m * 0.9, 16000.0), prefer_beach, avoid_crossings, target_node=via_node
         )
@@ -818,55 +862,70 @@ def plan_running_routes(
         if leg1:
             d1 = dist1_map.get(via_node, 0.0)
             leg1_edges = _path_edges(leg1)
+            leg1_cells = _corridor_cells(graph, leg1)
 
-            # Option A: Direct Loop (start -> via -> start, avoiding outbound edges)
+            # Option A: Direct Circular Loop (start -> via -> start, strongly avoiding outbound corridor)
             _, _, ret_parent = _dijkstra_tree(
                 graph,
                 via_node,
-                max(target_m * 1.1, d1 * 1.6 + 2000.0),
+                max(target_m * 1.15, d1 * 1.8 + 2000.0),
                 prefer_beach,
                 avoid_crossings,
                 target_node=start_node,
                 penalized_edges=leg1_edges,
+                penalized_cells=leg1_cells,
             )
             inbound = _reconstruct_path(ret_parent, via_node, start_node)
             direct_loop_m = 0.0
             if len(inbound) >= 3:
                 loop_nodes = leg1 + inbound[1:]
-                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Loop via Midpoint")
+                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Circular Loop via Mid")
                 direct_loop_m = ev_loop["distance_km"] * 1000.0
                 ev_loop["name"] = (
-                    "Beach Loop via Midpoint" if ev_loop["beach_percent"] >= 25 else "Loop via Midpoint"
+                    "Beach Circular via Mid" if ev_loop["beach_percent"] >= 25 else "Circular Loop via Mid"
                 )
                 candidates.append(ev_loop)
 
-            # Option B: If direct loop is shorter than target_m, extend past the midpoint to hit target distance!
-            if direct_loop_m < target_m * 0.88 and target_m - d1 > 1200.0:
-                extra_budget = max(800.0, (target_m - d1) * 0.65)
+            # Option B: Wide 3-point Circular Loop (Start -> Via -> Side Anchor -> Start) to hit target distance cleanly
+            if direct_loop_m < target_m * 0.94 and target_m - d1 > 1000.0:
+                extra_budget = max(900.0, (target_m - d1) * 0.62)
                 ext_cost, ext_dist, ext_parent = _dijkstra_tree(
-                    graph, via_node, extra_budget * 1.15, prefer_beach, avoid_crossings, penalized_edges=leg1_edges
+                    graph,
+                    via_node,
+                    extra_budget * 1.18,
+                    prefer_beach,
+                    avoid_crossings,
+                    penalized_edges=leg1_edges,
+                    penalized_cells=leg1_cells,
                 )
                 via_coord = graph["nodes"][via_node]
+                home_bearing = bearing_deg(via_coord[0], via_coord[1], start_coord[0], start_coord[1])
                 sector_ext: Dict[int, Tuple[float, int]] = {}
                 for nid, d_ext in ext_dist.items():
-                    if d_ext < 350.0:
+                    if d_ext < 400.0:
                         continue
                     nlat, nlon = graph["nodes"][nid]
-                    est_total = d1 + d_ext + haversine_m(nlat, nlon, start_coord[0], start_coord[1]) * 1.18
-                    if abs(est_total - target_m) > max(1200.0, target_m * 0.22):
+                    # Prefer side swings (at least 30 deg off the direct Via->Start line) so loop stays wide & circular
+                    b_ext = bearing_deg(via_coord[0], via_coord[1], nlat, nlon)
+                    ang_diff = abs(((b_ext - home_bearing + 180.0) % 360.0) - 180.0)
+                    if ang_diff < 28.0:
                         continue
-                    sector = int(bearing_deg(via_coord[0], via_coord[1], nlat, nlon) // 60)
+                    est_total = d1 + d_ext + haversine_m(nlat, nlon, start_coord[0], start_coord[1]) * 1.18
+                    if abs(est_total - target_m) > max(1300.0, target_m * 0.24):
+                        continue
+                    sector = int(b_ext // 60)
                     ratio = ext_cost[nid] / max(1.0, d_ext)
                     if sector not in sector_ext or ratio < sector_ext[sector][0]:
                         sector_ext[sector] = (ratio, nid)
 
                 ext_sector_names = ["North", "NE", "SE", "South", "SW", "NW"]
-                for sec_idx, (_, ext_nid) in sorted(sector_ext.items(), key=lambda kv: kv[1][0])[:3]:
+                for sec_idx, (_, ext_nid) in sorted(sector_ext.items(), key=lambda kv: kv[1][0])[:4]:
                     mid_ext = _reconstruct_path(ext_parent, via_node, ext_nid)
                     if len(mid_ext) < 3:
                         continue
                     out_full = leg1 + mid_ext[1:]
                     out_edges = _path_edges(out_full)
+                    out_cells = _corridor_cells(graph, out_full)
                     _, _, ret2_parent = _dijkstra_tree(
                         graph,
                         ext_nid,
@@ -875,24 +934,26 @@ def plan_running_routes(
                         avoid_crossings,
                         target_node=start_node,
                         penalized_edges=out_edges,
+                        penalized_cells=out_cells,
                     )
                     ret2 = _reconstruct_path(ret2_parent, ext_nid, start_node)
                     if len(ret2) >= 3:
                         ev_ext = _evaluate_route(
-                            graph, out_full + ret2[1:], target_m, prefer_beach, avoid_crossings, "Extended Loop via Midpoint"
+                            graph, out_full + ret2[1:], target_m, prefer_beach, avoid_crossings, "Circular Loop via Mid"
                         )
-                        if abs(ev_ext["distance_km"] - distance_km) <= max(1.5, distance_km * 0.24):
+                        if ev_ext["retrace_percent"] <= 28 and abs(ev_ext["distance_km"] - distance_km) <= max(1.5, distance_km * 0.24):
                             dir_lbl = ext_sector_names[sec_idx % len(ext_sector_names)]
                             ev_ext["name"] = (
-                                f"{dir_lbl} Beach Loop via Mid" if ev_ext["beach_percent"] >= 25 else f"{dir_lbl} Loop via Mid"
+                                f"{dir_lbl} Beach Circle via Mid" if ev_ext["beach_percent"] >= 25 else f"{dir_lbl} Circle via Mid"
                             )
                             candidates.append(ev_ext)
 
-            # Option C: Out & Back via Midpoint
-            ob_nodes = leg1 + list(reversed(leg1[:-1]))
-            ev_ob = _evaluate_route(graph, ob_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back via Midpoint")
-            ev_ob["name"] = "Beach Out & Back" if ev_ob["beach_percent"] >= 25 else "Out & Back via Midpoint"
-            candidates.append(ev_ob)
+            # Fallback ONLY if no circular loop could be constructed (e.g. dead-end peninsula)
+            if not candidates:
+                ob_nodes = leg1 + list(reversed(leg1[:-1]))
+                ev_ob = _evaluate_route(graph, ob_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back via Midpoint")
+                ev_ob["name"] = "Beach Out & Back" if ev_ob["beach_percent"] >= 25 else "Out & Back via Midpoint"
+                candidates.append(ev_ob)
 
     elif clean_mode == "one_way":
         # Auto-pick best destinations across distinct compass sectors at ~target_m
@@ -920,32 +981,104 @@ def plan_running_routes(
             candidates.append(ev)
 
     else:
-        # ROUND TRIP: pick best anchors at ~38%..54% of target_m across compass sectors
-        half_target = target_m * 0.5
+        # ROUND TRIP: Build genuine circular loops (3-point triangles Start -> A -> B -> Start)
+        # avoiding back-and-forth retracing!
         cost_map, dist_map, parent_map = _dijkstra_tree(
-            graph, start_node, target_m * 0.62, prefer_beach, avoid_crossings
+            graph, start_node, target_m * 0.56, prefer_beach, avoid_crossings
         )
-        sector_anchors: Dict[int, Tuple[float, int]] = {}
+
+        # 1) Gather best circle-corner anchors in each of 8 compass sectors at ~24%..38% of target_m
+        tri_anchors: Dict[int, Tuple[float, int, float]] = {}
+        far_anchors: Dict[int, Tuple[float, int]] = {}
         for nid, d_m in dist_map.items():
-            if d_m < target_m * 0.42 or d_m > target_m * 0.52:
-                continue
             lat, lon = graph["nodes"][nid]
             sector = int(bearing_deg(start_coord[0], start_coord[1], lat, lon) // 45)
             ratio = cost_map[nid] / max(1.0, d_m)
-            if sector not in sector_anchors or ratio < sector_anchors[sector][0]:
-                sector_anchors[sector] = (ratio, nid)
+            if target_m * 0.24 <= d_m <= target_m * 0.38:
+                if sector not in tri_anchors or ratio < tri_anchors[sector][0]:
+                    tri_anchors[sector] = (ratio, nid, d_m)
+            if target_m * 0.40 <= d_m <= target_m * 0.50:
+                if sector not in far_anchors or ratio < far_anchors[sector][0]:
+                    far_anchors[sector] = (ratio, nid)
 
         sector_names = ["North", "NE", "East", "SE", "South", "SW", "West", "NW"]
-        for sector, (_, anchor_nid) in sorted(sector_anchors.items(), key=lambda kv: kv[1][0])[:6]:
+
+        # Primary: 3-point Circular Triangle Loops (Start -> Anchor A -> Anchor B -> Start)
+        tried_pairs: Set[Tuple[int, int]] = set()
+        sorted_tri = sorted(tri_anchors.items(), key=lambda kv: kv[1][0])
+        for sec_a, (_, nid_a, da) in sorted_tri[:5]:
+            leg1 = _reconstruct_path(parent_map, start_node, nid_a)
+            if len(leg1) < 4:
+                continue
+            coord_a = graph["nodes"][nid_a]
+            leg1_edges = _path_edges(leg1)
+            leg1_cells = _corridor_cells(graph, leg1)
+
+            # Pick companion corners 45°..135° away (clockwise & counterclockwise) for a wide circle
+            for delta in (1, 2, -1, -2):
+                sec_b = (sec_a + delta) % 8
+                if sec_b not in tri_anchors:
+                    continue
+                pair_key = (min(sec_a, sec_b), max(sec_a, sec_b))
+                if pair_key in tried_pairs:
+                    continue
+                _, nid_b, db = tri_anchors[sec_b]
+                coord_b = graph["nodes"][nid_b]
+                crow_ab = haversine_m(coord_a[0], coord_a[1], coord_b[0], coord_b[1])
+                if crow_ab < target_m * 0.14 or crow_ab > target_m * 0.46:
+                    continue
+                tried_pairs.add(pair_key)
+
+                # Leg 2: A -> B (penalizing Leg 1 edges & corridor)
+                _, d2_map, p2 = _dijkstra_tree(
+                    graph,
+                    nid_a,
+                    target_m * 0.52,
+                    prefer_beach,
+                    avoid_crossings,
+                    target_node=nid_b,
+                    penalized_edges=leg1_edges,
+                    penalized_cells=leg1_cells,
+                )
+                leg2 = _reconstruct_path(p2, nid_a, nid_b)
+                if len(leg2) < 3:
+                    continue
+                out12 = leg1 + leg2[1:]
+                used12_edges = _path_edges(out12)
+                used12_cells = _corridor_cells(graph, out12)
+
+                # Leg 3: B -> Start (penalizing Leg 1 + Leg 2 edges & corridor)
+                _, _, p3 = _dijkstra_tree(
+                    graph,
+                    nid_b,
+                    target_m * 0.54,
+                    prefer_beach,
+                    avoid_crossings,
+                    target_node=start_node,
+                    penalized_edges=used12_edges,
+                    penalized_cells=used12_cells,
+                )
+                leg3 = _reconstruct_path(p3, nid_b, start_node)
+                if len(leg3) < 3:
+                    continue
+
+                circle_nodes = out12 + leg3[1:]
+                ev_circle = _evaluate_route(graph, circle_nodes, target_m, prefer_beach, avoid_crossings, "Circular Loop")
+                if ev_circle["retrace_percent"] <= 22 and abs(ev_circle["distance_km"] - distance_km) <= max(1.3, distance_km * 0.22):
+                    ev_circle["name"] = (
+                        f"{sector_names[sec_a]} Beach Circle"
+                        if ev_circle["beach_percent"] >= 25
+                        else f"{sector_names[sec_a]}–{sector_names[sec_b]} Circle"
+                    )
+                    candidates.append(ev_circle)
+
+        # Secondary: Wide 2-anchor circular loops with heavy corridor separation (only if low retrace!)
+        for sector, (_, anchor_nid) in sorted(far_anchors.items(), key=lambda kv: kv[1][0])[:4]:
             outbound = _reconstruct_path(parent_map, start_node, anchor_nid)
             if len(outbound) < 4:
                 continue
-
-            # Candidate A: True Loop (penalize outbound edges on return leg)
-            out_edges = {
-                (outbound[i], outbound[i + 1]) if outbound[i] < outbound[i + 1] else (outbound[i + 1], outbound[i])
-                for i in range(len(outbound) - 1)
-            }
+            out_edges = _path_edges(outbound)
+            out_cells = _corridor_cells(graph, outbound)
             _, _, ret_parent = _dijkstra_tree(
                 graph,
                 anchor_nid,
@@ -954,12 +1087,13 @@ def plan_running_routes(
                 avoid_crossings,
                 target_node=start_node,
                 penalized_edges=out_edges,
+                penalized_cells=out_cells,
             )
             inbound = _reconstruct_path(ret_parent, anchor_nid, start_node)
             if len(inbound) >= 4:
                 loop_nodes = outbound + inbound[1:]
-                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Loop")
-                if abs(ev_loop["distance_km"] - distance_km) <= max(1.2, distance_km * 0.22):
+                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Circular Loop")
+                if ev_loop["retrace_percent"] <= 22 and abs(ev_loop["distance_km"] - distance_km) <= max(1.2, distance_km * 0.22):
                     ev_loop["name"] = (
                         f"{sector_names[sector]} Beach Loop"
                         if ev_loop["beach_percent"] >= 25
@@ -967,16 +1101,21 @@ def plan_running_routes(
                     )
                     candidates.append(ev_loop)
 
-            # Candidate B: Scenic Coastal Out-and-Back (often 0 crossings & 95% promenade!)
-            out_back_nodes = outbound + list(reversed(outbound[:-1]))
-            ev_ob = _evaluate_route(graph, out_back_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back")
-            if abs(ev_ob["distance_km"] - distance_km) <= max(0.9, distance_km * 0.16):
-                ev_ob["name"] = (
-                    f"{sector_names[sector]} Beach Out & Back"
-                    if ev_ob["beach_percent"] >= 25
-                    else f"{sector_names[sector]} Out & Back"
-                )
-                candidates.append(ev_ob)
+        # Last-resort fallback ONLY if zero circular loops could be formed (e.g. narrow dead-end pier)
+        if not candidates:
+            for sector, (_, anchor_nid) in sorted(far_anchors.items(), key=lambda kv: kv[1][0])[:3]:
+                outbound = _reconstruct_path(parent_map, start_node, anchor_nid)
+                if len(outbound) < 4:
+                    continue
+                out_back_nodes = outbound + list(reversed(outbound[:-1]))
+                ev_ob = _evaluate_route(graph, out_back_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back")
+                if abs(ev_ob["distance_km"] - distance_km) <= max(1.0, distance_km * 0.18):
+                    ev_ob["name"] = (
+                        f"{sector_names[sector]} Beach Out & Back"
+                        if ev_ob["beach_percent"] >= 25
+                        else f"{sector_names[sector]} Out & Back"
+                    )
+                    candidates.append(ev_ob)
 
     if not candidates:
         raise ValueError(
