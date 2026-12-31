@@ -6,8 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -21,8 +24,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,6 +51,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -103,17 +106,24 @@ private class MapJsBridge(
     }
 }
 
-private fun getBestLastKnownLocation(context: Context): Location? {
-    val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    if (!hasFine && !hasCoarse) return null
+private fun hasLocationPermission(context: Context): Boolean {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    return fine || coarse
+}
 
+@SuppressLint("MissingPermission")
+private fun getBestLastKnownLocation(context: Context): Location? {
+    if (!hasLocationPermission(context)) return null
     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-    val providers = listOf(
+    val providers = mutableListOf(
         LocationManager.GPS_PROVIDER,
         LocationManager.NETWORK_PROVIDER,
         LocationManager.PASSIVE_PROVIDER
     )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        providers.add(0, LocationManager.FUSED_PROVIDER)
+    }
     var best: Location? = null
     for (p in providers) {
         val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
@@ -124,50 +134,126 @@ private fun getBestLastKnownLocation(context: Context): Location? {
     return best
 }
 
-private fun buildLeafletHtml(isDark: Boolean, initLat: Double, initLon: Double): String {
-    val tileUrl = if (isDark) {
+@SuppressLint("MissingPermission")
+private fun fetchLiveLocation(
+    context: Context,
+    onResult: (Location?) -> Unit
+) {
+    if (!hasLocationPermission(context)) {
+        onResult(null)
+        return
+    }
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    if (lm == null) {
+        onResult(null)
+        return
+    }
+    val provider = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) ->
+            LocationManager.FUSED_PROVIDER
+        runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) ->
+            LocationManager.GPS_PROVIDER
+        runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false) ->
+            LocationManager.NETWORK_PROVIDER
+        else -> null
+    }
+    if (provider == null) {
+        onResult(getBestLastKnownLocation(context))
+        return
+    }
+
+    val cancel = CancellationSignal()
+    val handler = Handler(Looper.getMainLooper())
+    var delivered = false
+    val finish: (Location?) -> Unit = { loc ->
+        if (!delivered) {
+            delivered = true
+            onResult(loc ?: getBestLastKnownLocation(context))
+        }
+    }
+
+    handler.postDelayed({
+        cancel.cancel()
+        finish(getBestLastKnownLocation(context))
+    }, 6000L)
+
+    runCatching {
+        lm.getCurrentLocation(provider, cancel, ContextCompat.getMainExecutor(context)) { loc ->
+            finish(loc)
+        }
+    }.onFailure {
+        finish(getBestLastKnownLocation(context))
+    }
+}
+
+private fun buildBundledLeafletHtml(
+    context: Context,
+    isDark: Boolean,
+    initLat: Double,
+    initLon: Double
+): String {
+    val leafletCss = runCatching {
+        context.assets.open("leaflet/leaflet.css").bufferedReader().use { it.readText() }
+    }.getOrDefault("")
+    val leafletJs = runCatching {
+        context.assets.open("leaflet/leaflet.js").bufferedReader().use { it.readText() }
+    }.getOrDefault("")
+
+    val primaryTileUrl = if (isDark) {
         "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
     } else {
         "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
     }
-    val bgHex = if (isDark) "#0B101B" else "#F4F7FC"
+    val fallbackTileUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    val bgHex = if (isDark) "#0E1624" else "#EDF2FA"
+
     return """
         <!doctype html>
         <html>
         <head>
+          <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+          <style>$leafletCss</style>
           <style>
-            html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: $bgHex; }
-            .leaflet-control-attribution { font-size: 9px !important; opacity: 0.65; }
+            html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: $bgHex; overflow: hidden; }
+            .leaflet-control-attribution { font-size: 9px !important; opacity: 0.7; }
           </style>
+          <script>$leafletJs</script>
         </head>
         <body>
           <div id="map"></div>
           <script>
             var map = L.map('map', { zoomControl: true }).setView([$initLat, $initLon], 14);
-            L.tileLayer('$tileUrl', {
+            var primaryLayer = L.tileLayer('$primaryTileUrl', {
+              subdomains: 'abcd',
               maxZoom: 19,
               attribution: '&copy; OSM &copy; CARTO'
             }).addTo(map);
+
+            var fallbackAdded = false;
+            var tileErrors = 0;
+            primaryLayer.on('tileerror', function() {
+              tileErrors++;
+              if (tileErrors >= 4 && !fallbackAdded) {
+                fallbackAdded = true;
+                map.removeLayer(primaryLayer);
+                L.tileLayer('$fallbackTileUrl', {
+                  maxZoom: 19,
+                  attribution: '&copy; OpenStreetMap'
+                }).addTo(map);
+              }
+            });
 
             var startMarker = null;
             var endMarker = null;
             var routeLine = null;
             var crossingLayer = L.layerGroup().addTo(map);
 
-            function makePin(color) {
-              return L.circleMarker([0, 0], {
-                radius: 8, fillColor: color, color: '#ffffff', weight: 2.5, opacity: 1, fillOpacity: 0.95
-              });
-            }
-
             window.setStartPin = function(lat, lon, pan) {
               if (startMarker) map.removeLayer(startMarker);
               startMarker = L.circleMarker([lat, lon], {
-                radius: 8, fillColor: '#10B981', color: '#ffffff', weight: 2.5, opacity: 1, fillOpacity: 0.98
-              }).addTo(map).bindTooltip('Start');
+                radius: 9, fillColor: '#10B981', color: '#ffffff', weight: 3, opacity: 1, fillOpacity: 0.98
+              }).addTo(map);
               if (pan) map.setView([lat, lon], Math.max(map.getZoom(), 14));
             };
 
@@ -175,8 +261,8 @@ private fun buildLeafletHtml(isDark: Boolean, initLat: Double, initLon: Double):
               if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
               if (lat !== null && lon !== null) {
                 endMarker = L.circleMarker([lat, lon], {
-                  radius: 8, fillColor: '#F43F5E', color: '#ffffff', weight: 2.5, opacity: 1, fillOpacity: 0.98
-                }).addTo(map).bindTooltip('Finish');
+                  radius: 9, fillColor: '#F43F5E', color: '#ffffff', weight: 3, opacity: 1, fillOpacity: 0.98
+                }).addTo(map);
               }
             };
 
@@ -185,7 +271,7 @@ private fun buildLeafletHtml(isDark: Boolean, initLat: Double, initLon: Double):
               crossingLayer.clearLayers();
               if (!pts || pts.length < 2) return;
               routeLine = L.polyline(pts, {
-                color: '#06B6D4', weight: 5, opacity: 0.92, lineJoin: 'round'
+                color: '#06B6D4', weight: 5, opacity: 0.94, lineJoin: 'round'
               }).addTo(map);
               if (crossings && crossings.length) {
                 for (var i = 0; i < crossings.length; i++) {
@@ -194,10 +280,13 @@ private fun buildLeafletHtml(isDark: Boolean, initLat: Double, initLon: Double):
                   }).addTo(crossingLayer);
                 }
               }
-              map.fitBounds(routeLine.getBounds(), { padding: [26, 26] });
+              map.fitBounds(routeLine.getBounds(), { padding: [24, 24] });
             };
 
             window.setStartPin($initLat, $initLon, false);
+            setTimeout(function() { map.invalidateSize(true); }, 150);
+            setTimeout(function() { map.invalidateSize(true); }, 600);
+
             map.on('click', function(e) {
               if (window.AndroidMap && window.AndroidMap.onMapTap) {
                 window.AndroidMap.onMapTap(e.latlng.lat, e.latlng.lng);
@@ -209,7 +298,6 @@ private fun buildLeafletHtml(isDark: Boolean, initLat: Double, initLon: Double):
     """.trimIndent()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun RoutePlannerDialog(
@@ -223,13 +311,13 @@ fun RoutePlannerDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Default near Tel Aviv coastline until GPS or user tap/search updates it
     val initialLoc = remember { getBestLastKnownLocation(context) }
     var startLat by remember { mutableDoubleStateOf(initialLoc?.latitude ?: 32.0835) }
     var startLon by remember { mutableDoubleStateOf(initialLoc?.longitude ?: 34.7692) }
     var startLabel by remember {
-        mutableStateOf(if (initialLoc != null) "Current GPS Location" else "Tap map, GPS, or search start")
+        mutableStateOf(if (initialLoc != null) "Current GPS Location" else "Tap map, use GPS, or search start")
     }
+    var isLocating by remember { mutableStateOf(false) }
 
     var mode by remember { mutableStateOf("round_trip") } // round_trip | one_way
     var pickingEnd by remember { mutableStateOf(false) }
@@ -258,29 +346,51 @@ fun RoutePlannerDialog(
     val applyLocationToStart: (Location) -> Unit = { loc ->
         startLat = loc.latitude
         startLon = loc.longitude
-        startLabel = "Current GPS (${String.format("%.4f", loc.latitude)}, ${String.format("%.4f", loc.longitude)})"
+        startLabel = "My Location (${String.format("%.4f", loc.latitude)}, ${String.format("%.4f", loc.longitude)})"
         pickingEnd = false
+        planError = null
         webViewRef?.evaluateJavascript("window.setStartPin($startLat, $startLon, true);", null)
+    }
+
+    val requestLiveGps: () -> Unit = {
+        isLocating = true
+        planError = null
+        fetchLiveLocation(context) { loc ->
+            isLocating = false
+            if (loc != null) {
+                applyLocationToStart(loc)
+            } else {
+                planError = "Couldn't get GPS fix — make sure Location is ON, or tap the map / search an address."
+            }
+        }
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { granted ->
         if (granted.values.any { it }) {
-            val loc = getBestLastKnownLocation(context)
-            if (loc != null) {
-                applyLocationToStart(loc)
-            } else {
-                planError = "GPS location not cached yet — tap anywhere on the map or search an address."
-            }
+            requestLiveGps()
         } else {
+            isLocating = false
             planError = "Location permission denied — tap anywhere on the map or search a start place."
+        }
+    }
+
+    val triggerUseMyLocation: () -> Unit = {
+        if (hasLocationPermission(context)) {
+            requestLiveGps()
+        } else {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
         }
     }
 
     val activeRoute = routes.getOrNull(selectedRouteIdx)
 
-    // Redraw polyline on map whenever active route changes
     LaunchedEffect(activeRoute?.id, mapReady) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!mapReady) return@LaunchedEffect
@@ -372,45 +482,45 @@ fun RoutePlannerDialog(
                     )
                 }
                 IconButton(
-                    onClick = {
-                        val loc = getBestLastKnownLocation(context)
-                        if (loc != null) {
-                            applyLocationToStart(loc)
-                        } else {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
-                    },
+                    onClick = triggerUseMyLocation,
+                    enabled = !isLocating,
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(palette.aiBg)
                 ) {
-                    Icon(Icons.Rounded.MyLocation, contentDescription = "Use my GPS location", tint = palette.cyan, modifier = Modifier.size(19.dp))
+                    if (isLocating) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.cyan)
+                    } else {
+                        Icon(Icons.Rounded.MyLocation, contentDescription = "Use my GPS location", tint = palette.cyan, modifier = Modifier.size(19.dp))
+                    }
                 }
             }
 
-            // Interactive OpenStreetMap WebView
+            // Interactive Bundled Leaflet OpenStreetMap
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(255.dp)
+                    .height(265.dp)
+                    .background(palette.bgTile)
             ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
+                            settings.userAgentString = "GarminLiveDashboard/2.3 (Android)"
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     mapReady = true
+                                    view?.evaluateJavascript("if (window.map) { map.invalidateSize(true); }", null)
                                 }
                             }
                             addJavascriptInterface(
@@ -430,8 +540,8 @@ fun RoutePlannerDialog(
                                 "AndroidMap"
                             )
                             loadDataWithBaseURL(
-                                "https://leaflet.local/",
-                                buildLeafletHtml(isDark, startLat, startLon),
+                                "https://basemaps.cartocdn.com/",
+                                buildBundledLeafletHtml(ctx, isDark, startLat, startLon),
                                 "text/html",
                                 "UTF-8",
                                 null
@@ -466,7 +576,26 @@ fun RoutePlannerDialog(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Place Search Bar
+                // Dedicated Start From My Location Button
+                OutlinedButton(
+                    onClick = triggerUseMyLocation,
+                    enabled = !isLocating,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.5.dp, palette.cyan)
+                ) {
+                    if (isLocating) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.cyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Getting your GPS location...", color = palette.cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    } else {
+                        Icon(Icons.Rounded.MyLocation, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Start From My Current Location", color = palette.cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+
+                // Or Search Any Start Location
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -475,7 +604,7 @@ fun RoutePlannerDialog(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search start (e.g. Gordon Beach, Park)", fontSize = 12.sp) },
+                        placeholder = { Text("Or search start (e.g. Gordon Beach, Park)", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { runSearch() }),
@@ -535,13 +664,13 @@ fun RoutePlannerDialog(
                     }
                 }
 
-                // Distance + Trip Type + Preferences Card
+                // Distance + Trip Type + Clear Box Prioritization Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = palette.bgTile),
                     shape = RoundedCornerShape(18.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -638,18 +767,22 @@ fun RoutePlannerDialog(
                             }
                         }
 
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = preferBeach,
-                                onClick = { preferBeach = !preferBeach },
-                                label = { Text("Beach / Waterfront Priority", fontSize = 11.sp) }
-                            )
-                            FilterChip(
-                                selected = avoidCrossings,
-                                onClick = { avoidCrossings = !avoidCrossings },
-                                label = { Text("Least Road Crossings", fontSize = 11.sp) }
-                            )
-                        }
+                        // Clear Box Selection for Route Priorities
+                        Text("ROUTE PRIORITIES", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        PriorityCheckboxBox(
+                            title = "Beach & Waterfront Priority",
+                            subtitle = "Strongly prefer coastal promenades, beaches & parks",
+                            checked = preferBeach,
+                            accent = palette.cyan,
+                            onToggle = { preferBeach = !preferBeach }
+                        )
+                        PriorityCheckboxBox(
+                            title = "Least Road Crossings",
+                            subtitle = "Avoid traffic signals, intersections & busy roads",
+                            checked = avoidCrossings,
+                            accent = palette.emerald,
+                            onToggle = { avoidCrossings = !avoidCrossings }
+                        )
 
                         Button(
                             onClick = runPlan,
@@ -683,7 +816,6 @@ fun RoutePlannerDialog(
                         shape = RoundedCornerShape(20.dp)
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            // Route selector pills
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -721,7 +853,6 @@ fun RoutePlannerDialog(
                                 }
                             }
 
-                            // Key metrics row
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RouteStatChip("DISTANCE", "${activeRoute.distanceKm} km", palette.cyan, Modifier.weight(1f))
                                 RouteStatChip(
@@ -736,7 +867,6 @@ fun RoutePlannerDialog(
 
                             HorizontalDivider(color = palette.trackBg)
 
-                            // Send GPX Course to Garmin Watch
                             if (pushedCourse != null && pushedCourse?.status == "ok") {
                                 Row(
                                     modifier = Modifier
@@ -800,6 +930,59 @@ fun RoutePlannerDialog(
                 }
 
                 Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriorityCheckboxBox(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    onToggle: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() },
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) palette.aiBg else palette.bgCard
+        ),
+        border = BorderStroke(
+            width = if (checked) 1.5.dp else 1.dp,
+            color = if (checked) accent else palette.trackBg
+        ),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onToggle() },
+                colors = CheckboxDefaults.colors(
+                    checkedColor = accent,
+                    checkmarkColor = Color(0xFF06101B)
+                )
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = if (checked) palette.textPrimary else palette.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = subtitle,
+                    color = palette.textMuted,
+                    fontSize = 11.sp
+                )
             }
         }
     }
