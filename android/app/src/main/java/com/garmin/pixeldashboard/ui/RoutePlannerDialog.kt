@@ -199,13 +199,14 @@ private fun buildBundledLeafletHtml(
         context.assets.open("leaflet/leaflet.js").bufferedReader().use { it.readText() }
     }.getOrDefault("")
 
-    val primaryTileUrl = if (isDark) {
-        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-    } else {
-        "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
-    }
-    val fallbackTileUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    val primaryTileUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    val fallbackTileUrl = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}"
     val bgHex = if (isDark) "#0E1624" else "#EDF2FA"
+    val darkTileCss = if (isDark) {
+        ".leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%); }"
+    } else {
+        ""
+    }
 
     return """
         <!doctype html>
@@ -216,6 +217,7 @@ private fun buildBundledLeafletHtml(
           <style>$leafletCss</style>
           <style>
             html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: $bgHex; overflow: hidden; }
+            $darkTileCss
             .leaflet-control-attribution { font-size: 9px !important; opacity: 0.7; }
           </style>
           <script>$leafletJs</script>
@@ -225,9 +227,8 @@ private fun buildBundledLeafletHtml(
           <script>
             var map = L.map('map', { zoomControl: true }).setView([$initLat, $initLon], 14);
             var primaryLayer = L.tileLayer('$primaryTileUrl', {
-              subdomains: 'abcd',
               maxZoom: 19,
-              attribution: '&copy; OSM &copy; CARTO'
+              attribution: '&copy; OpenStreetMap contributors'
             }).addTo(map);
 
             var fallbackAdded = false;
@@ -239,7 +240,7 @@ private fun buildBundledLeafletHtml(
                 map.removeLayer(primaryLayer);
                 L.tileLayer('$fallbackTileUrl', {
                   maxZoom: 19,
-                  attribution: '&copy; OpenStreetMap'
+                  attribution: 'Tiles &copy; Esri'
                 }).addTo(map);
               }
             });
@@ -516,7 +517,7 @@ fun RoutePlannerDialog(
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            settings.userAgentString = "GarminLiveDashboard/2.3 (Android)"
+                            settings.userAgentString = "GarminLiveDashboard/2.3.2 (Android)"
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     mapReady = true
@@ -540,7 +541,7 @@ fun RoutePlannerDialog(
                                 "AndroidMap"
                             )
                             loadDataWithBaseURL(
-                                "https://basemaps.cartocdn.com/",
+                                "https://garmin-live-dashboard.app/",
                                 buildBundledLeafletHtml(ctx, isDark, startLat, startLon),
                                 "text/html",
                                 "UTF-8",
