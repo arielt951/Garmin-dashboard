@@ -502,14 +502,17 @@ object DashboardRepository {
 
     suspend fun searchPlaces(
         context: Context,
-        query: String
+        query: String,
+        biasLat: Double? = null,
+        biasLon: Double? = null
     ): Result<List<PlaceSearchItem>> = withContext(Dispatchers.IO) {
         val state = DashboardStore.getState(context)
         val baseUrl = state.config.effectiveServerUrl()
         validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val biasQuery = if (biasLat != null && biasLon != null) "&lat=$biasLat&lon=$biasLon" else ""
         val req = Request.Builder()
-            .url("$baseUrl/api/routes/search?q=$encoded")
+            .url("$baseUrl/api/routes/search?q=$encoded$biasQuery")
             .withAuthHeaders(state.config)
             .get()
             .build()

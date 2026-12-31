@@ -1,3 +1,4 @@
+import concurrent.futures
 import heapq
 import logging
 import math
@@ -20,7 +21,8 @@ OVERPASS_MIRRORS = (
     "https://lz4.overpass-api.de/api/interpreter",
 )
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
-USER_AGENT = "GarminLiveDashboard/2.3 (hybrid-athlete-route-planner)"
+PHOTON_URL = "https://photon.komoot.io/api/"
+USER_AGENT = "GarminLiveDashboard/2.4 (hybrid-athlete-route-planner)"
 
 CAR_FREE_HIGHWAYS = {"footway", "path", "cycleway", "pedestrian", "track", "steps", "bridleway"}
 QUIET_HIGHWAYS = {"living_street", "residential", "unclassified", "service"}
@@ -51,17 +53,65 @@ def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
 
 
-def search_places(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Geocode a starting point or destination via OpenStreetMap Nominatim (free, no key)."""
-    q = (query or "").strip()
-    if len(q) < 2:
+def _search_photon(q: str, limit: int, lat: Optional[float], lon: Optional[float]) -> List[Dict[str, Any]]:
+    params: Dict[str, Any] = {"q": q, "limit": min(10, max(3, limit + 2))}
+    if lat is not None and lon is not None:
+        params["lat"] = round(lat, 5)
+        params["lon"] = round(lon, 5)
+    try:
+        resp = requests.get(
+            PHOTON_URL,
+            params=params,
+            headers={"User-Agent": USER_AGENT},
+            timeout=7,
+        )
+        if resp.status_code != 200:
+            logger.warning("Photon returned %s", resp.status_code)
+            return []
+        features = (resp.json() or {}).get("features") or []
+        out: List[Dict[str, Any]] = []
+        for feat in features:
+            coords = (feat.get("geometry") or {}).get("coordinates") or []
+            props = feat.get("properties") or {}
+            if len(coords) < 2:
+                continue
+            try:
+                flon, flat = float(coords[0]), float(coords[1])
+            except (TypeError, ValueError):
+                continue
+            name_val = str(props.get("name") or "").strip()
+            street = str(props.get("street") or "").strip()
+            house = str(props.get("housenumber") or "").strip()
+            city = str(props.get("city") or props.get("town") or props.get("village") or props.get("county") or "").strip()
+            country = str(props.get("country") or "").strip()
+
+            street_part = f"{street} {house}".strip() if street else ""
+            primary = name_val or street_part or city
+            short_parts = [p for p in (primary, street_part if street_part != primary else "", city if city != primary else "") if p]
+            full_parts = [p for p in (*short_parts, country) if p]
+            if not short_parts:
+                continue
+            out.append(
+                {
+                    "name": ", ".join(short_parts[:2]),
+                    "full_name": ", ".join(full_parts),
+                    "lat": round(flat, 6),
+                    "lon": round(flon, 6),
+                }
+            )
+        return out
+    except Exception as exc:
+        logger.warning("Photon search failed: %s", exc)
         return []
+
+
+def _search_nominatim(q: str, limit: int) -> List[Dict[str, Any]]:
     try:
         resp = requests.get(
             NOMINATIM_URL,
-            params={"q": q, "format": "json", "limit": min(8, max(1, limit)), "addressdetails": 1},
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "en"},
-            timeout=10,
+            params={"q": q, "format": "json", "limit": min(8, max(2, limit)), "addressdetails": 1},
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "en,he"},
+            timeout=7,
         )
         if resp.status_code != 200:
             logger.warning("Nominatim returned %s", resp.status_code)
@@ -69,8 +119,8 @@ def search_places(query: str, limit: int = 5) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for item in resp.json() or []:
             try:
-                lat = float(item["lat"])
-                lon = float(item["lon"])
+                flat = float(item["lat"])
+                flon = float(item["lon"])
             except (KeyError, TypeError, ValueError):
                 continue
             display = str(item.get("display_name") or "").strip()
@@ -79,14 +129,57 @@ def search_places(query: str, limit: int = 5) -> List[Dict[str, Any]]:
                 {
                     "name": short or display,
                     "full_name": display,
-                    "lat": round(lat, 6),
-                    "lon": round(lon, 6),
+                    "lat": round(flat, 6),
+                    "lon": round(flon, 6),
                 }
             )
         return out
     except Exception as exc:
-        logger.warning("Place search failed: %s", exc)
+        logger.warning("Nominatim search failed: %s", exc)
         return []
+
+
+def search_places(
+    query: str,
+    limit: int = 6,
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Fuzzy geocode a start/via/stop point via Photon + Nominatim (free, no key) with local proximity ranking."""
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_photon = pool.submit(_search_photon, q, limit, lat, lon)
+        f_nom = pool.submit(_search_nominatim, q, limit)
+        photon_res = f_photon.result()
+        nom_res = f_nom.result()
+
+    # Merge & deduplicate results within ~85m of each other
+    merged: List[Dict[str, Any]] = []
+    for item in photon_res + nom_res:
+        is_dup = any(
+            haversine_m(item["lat"], item["lon"], existing["lat"], existing["lon"]) < 85.0
+            for existing in merged
+        )
+        if not is_dup:
+            merged.append(item)
+
+    if lat is not None and lon is not None and merged:
+        def _rank_key(pair: Tuple[int, Dict[str, Any]]) -> Tuple[int, float, int]:
+            idx, it = pair
+            dkm = haversine_m(lat, lon, it["lat"], it["lon"]) / 1000.0
+            # Strongly prefer local matches within 80km, then regional within 300km, then global order
+            if dkm <= 80.0:
+                return (0, round(dkm, 1), idx)
+            if dkm <= 300.0:
+                return (1, round(dkm, 1), idx)
+            return (2, 0.0, idx)
+
+        merged = [it for _, it in sorted(enumerate(merged), key=_rank_key)]
+
+    return merged[: max(1, min(8, limit))]
 
 
 def _query_overpass(query: str) -> Dict[str, Any]:
@@ -126,7 +219,7 @@ def _near_grid(lat: float, lon: float, grid: Set[Tuple[int, int]], step: float =
 
 def _fetch_osm_running_graph(center_lat: float, center_lon: float, radius_m: int) -> Dict[str, Any]:
     """Download & build a weighted runner graph around (center_lat, center_lon) from OSM."""
-    radius_m = max(1200, min(9500, int(radius_m)))
+    radius_m = max(1200, min(12500, int(radius_m)))
     rad_bucket = int(math.ceil(radius_m / 1500.0) * 1500)
     cache_key = (int(round(center_lat * 50)), int(round(center_lon * 50)), rad_bucket)
 
@@ -550,6 +643,13 @@ def _build_google_maps_url(coords: List[List[float]]) -> str:
     return url
 
 
+def _path_edges(node_path: List[int]) -> Set[Tuple[int, int]]:
+    return {
+        (node_path[i], node_path[i + 1]) if node_path[i] < node_path[i + 1] else (node_path[i + 1], node_path[i])
+        for i in range(len(node_path) - 1)
+    }
+
+
 def plan_running_routes(
     start_lat: float,
     start_lon: float,
@@ -559,54 +659,240 @@ def plan_running_routes(
     avoid_crossings: bool = True,
     end_lat: Optional[float] = None,
     end_lon: Optional[float] = None,
+    via_lat: Optional[float] = None,
+    via_lon: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Optimize up to 3 running routes minimizing road crossings and prioritizing beachfront/parks."""
     distance_km = max(1.5, min(30.0, float(distance_km)))
     target_m = distance_km * 1000.0
-    clean_mode = "one_way" if str(mode).lower() == "one_way" else "round_trip"
+    has_explicit_end = end_lat is not None and end_lon is not None
+    has_via = via_lat is not None and via_lon is not None
+    # Setting an explicit stop point naturally implies One-Way (Start -> [Mid] -> Stop)
+    clean_mode = "one_way" if (str(mode).lower() == "one_way" or has_explicit_end) else "round_trip"
 
-    has_explicit_end = clean_mode == "one_way" and end_lat is not None and end_lon is not None
+    anchor_pts: List[Tuple[float, float]] = [(start_lat, start_lon)]
+    if has_via:
+        anchor_pts.append((float(via_lat), float(via_lon)))
     if has_explicit_end:
-        crow_m = haversine_m(start_lat, start_lon, float(end_lat), float(end_lon))
-        mid_lat = (start_lat + float(end_lat)) * 0.5
-        mid_lon = (start_lon + float(end_lon)) * 0.5
-        radius_m = int(max(1800, min(9500, crow_m * 0.75 + 1200)))
-        graph = _fetch_osm_running_graph(mid_lat, mid_lon, radius_m)
+        anchor_pts.append((float(end_lat), float(end_lon)))
+
+    if len(anchor_pts) > 1:
+        min_lat = min(p[0] for p in anchor_pts)
+        max_lat = max(p[0] for p in anchor_pts)
+        min_lon = min(p[1] for p in anchor_pts)
+        max_lon = max(p[1] for p in anchor_pts)
+        center_lat = (min_lat + max_lat) * 0.5
+        center_lon = (min_lon + max_lon) * 0.5
+        span_r = max(haversine_m(center_lat, center_lon, p[0], p[1]) for p in anchor_pts)
+        extra = 1600.0 if has_explicit_end else max(1600.0, target_m * 0.35)
+        radius_m = int(max(1800, min(12500, span_r + extra)))
+        graph = _fetch_osm_running_graph(center_lat, center_lon, radius_m)
     else:
-        # For round trip, max distance from start is ~0.55 * target; for one-way, ~0.95 * target
         factor = 0.58 if clean_mode == "round_trip" else 0.95
-        radius_m = int(max(1800, min(9500, target_m * factor + 800)))
+        radius_m = int(max(1800, min(11500, target_m * factor + 800)))
         graph = _fetch_osm_running_graph(start_lat, start_lon, radius_m)
 
     start_node = _snap_nearest_node(graph, start_lat, start_lon)
     if start_node is None:
         raise ValueError("No runnable paths found near that starting point. Try dropping the pin closer to a road or promenade.")
 
-    start_coord = graph["nodes"][start_node]
-    candidates: List[Dict[str, Any]] = []
+    via_node: Optional[int] = None
+    if has_via:
+        via_node = _snap_nearest_node(graph, float(via_lat), float(via_lon))
+        if via_node is None:
+            raise ValueError("No runnable paths found near your middle waypoint. Try pinning closer to a path or street.")
 
+    end_node: Optional[int] = None
     if has_explicit_end:
         end_node = _snap_nearest_node(graph, float(end_lat), float(end_lon))
         if end_node is None:
-            raise ValueError("No runnable paths found near that destination point.")
-        # Primary: beach + least-crossings optimized
-        _, _, parent1 = _dijkstra_tree(
-            graph, start_node, max(target_m * 2.0, 25000.0), prefer_beach, avoid_crossings, target_node=end_node
+            raise ValueError("No runnable paths found near your stop point. Try pinning closer to a path or street.")
+
+    start_coord = graph["nodes"][start_node]
+    candidates: List[Dict[str, Any]] = []
+
+    if has_explicit_end and end_node is not None and has_via and via_node is not None:
+        # CASE 1: Start -> Middle Waypoint -> Stop Point
+        max_leg = max(target_m * 2.2, 28000.0)
+        _, dist1_map, p1 = _dijkstra_tree(graph, start_node, max_leg, prefer_beach, avoid_crossings, target_node=via_node)
+        leg1 = _reconstruct_path(p1, start_node, via_node)
+        if leg1:
+            _, dist2_map, p2 = _dijkstra_tree(
+                graph, via_node, max_leg, prefer_beach, avoid_crossings, target_node=end_node
+            )
+            leg2 = _reconstruct_path(p2, via_node, end_node)
+            if leg2:
+                full1 = leg1 + leg2[1:]
+                actual_len = dist1_map.get(via_node, 0.0) + dist2_map.get(end_node, 0.0)
+                r1 = _evaluate_route(graph, full1, max(actual_len, 1000.0), prefer_beach, avoid_crossings, "Point-to-Point via Midpoint")
+                r1["name"] = "Best Scenic via Midpoint"
+                candidates.append(r1)
+
+                # Alternate: Direct low-crossing or alternate streets
+                used = _path_edges(full1)
+                _, d1b, p1b = _dijkstra_tree(
+                    graph, start_node, max_leg, False, avoid_crossings, target_node=via_node, penalized_edges=used
+                )
+                l1b = _reconstruct_path(p1b, start_node, via_node)
+                _, d2b, p2b = _dijkstra_tree(
+                    graph, via_node, max_leg, False, avoid_crossings, target_node=end_node, penalized_edges=used
+                )
+                l2b = _reconstruct_path(p2b, via_node, end_node)
+                if l1b and l2b:
+                    full2 = l1b + l2b[1:]
+                    if full2 != full1:
+                        actual2 = d1b.get(via_node, 0.0) + d2b.get(end_node, 0.0)
+                        r2 = _evaluate_route(graph, full2, max(actual2, 1000.0), prefer_beach, avoid_crossings, "Alternate via Midpoint")
+                        r2["name"] = "Alternate Low-Crossing"
+                        candidates.append(r2)
+
+    elif has_explicit_end and end_node is not None:
+        # CASE 2: Start -> Stop Point (no Middle Point)
+        max_leg = max(target_m * 2.2, 28000.0)
+        _, d1_map, parent1 = _dijkstra_tree(
+            graph, start_node, max_leg, prefer_beach, avoid_crossings, target_node=end_node
         )
         path1 = _reconstruct_path(parent1, start_node, end_node)
         if path1:
-            r1 = _evaluate_route(graph, path1, target_m, prefer_beach, avoid_crossings, "One-Way Optimized")
+            actual_len = d1_map.get(end_node, target_m)
+            r1 = _evaluate_route(graph, path1, max(actual_len, 1000.0), prefer_beach, avoid_crossings, "One-Way Optimized")
             r1["name"] = "Best Scenic Low-Crossing"
             candidates.append(r1)
-        # Alternate: fastest direct low-crossing
-        _, _, parent2 = _dijkstra_tree(
-            graph, start_node, max(target_m * 2.0, 25000.0), False, avoid_crossings, target_node=end_node
+        _, d2_map, parent2 = _dijkstra_tree(
+            graph, start_node, max_leg, False, avoid_crossings, target_node=end_node
         )
         path2 = _reconstruct_path(parent2, start_node, end_node)
         if path2 and path2 != path1:
-            r2 = _evaluate_route(graph, path2, target_m, prefer_beach, avoid_crossings, "One-Way Direct")
+            actual_len2 = d2_map.get(end_node, target_m)
+            r2 = _evaluate_route(graph, path2, max(actual_len2, 1000.0), prefer_beach, avoid_crossings, "One-Way Direct")
             r2["name"] = "Direct Low-Crossing"
             candidates.append(r2)
+
+    elif clean_mode == "one_way" and has_via and via_node is not None:
+        # CASE 3: One-Way Start -> Middle Waypoint -> Auto Scenic Finish to hit target_m
+        _, dist1_map, p1 = _dijkstra_tree(
+            graph, start_node, max(target_m * 1.35, 18000.0), prefer_beach, avoid_crossings, target_node=via_node
+        )
+        leg1 = _reconstruct_path(p1, start_node, via_node)
+        if leg1:
+            d1 = dist1_map.get(via_node, 0.0)
+            rem = target_m - d1
+            if rem < 450.0:
+                ev = _evaluate_route(graph, leg1, max(d1, 1000.0), prefer_beach, avoid_crossings, "One-Way to Midpoint")
+                ev["name"] = "Scenic to Midpoint"
+                candidates.append(ev)
+            else:
+                leg1_edges = _path_edges(leg1)
+                cost2, dist2, parent2 = _dijkstra_tree(
+                    graph, via_node, rem * 1.18, prefer_beach, avoid_crossings, penalized_edges=leg1_edges
+                )
+                via_coord = graph["nodes"][via_node]
+                sector_best: Dict[int, Tuple[float, int]] = {}
+                for nid, d_m in dist2.items():
+                    if d_m < rem * 0.85 or d_m > rem * 1.12:
+                        continue
+                    lat, lon = graph["nodes"][nid]
+                    sector = int(bearing_deg(via_coord[0], via_coord[1], lat, lon) // 45)
+                    ratio = cost2[nid] / max(1.0, d_m)
+                    if sector not in sector_best or ratio < sector_best[sector][0]:
+                        sector_best[sector] = (ratio, nid)
+                sector_names = ["North", "NE", "East", "SE", "South", "SW", "West", "NW"]
+                for sector, (_, end_nid) in sorted(sector_best.items(), key=lambda kv: kv[1][0])[:4]:
+                    leg2 = _reconstruct_path(parent2, via_node, end_nid)
+                    if len(leg2) < 3:
+                        continue
+                    ev = _evaluate_route(graph, leg1 + leg2[1:], target_m, prefer_beach, avoid_crossings, "One-Way via Midpoint")
+                    ev["name"] = f"{sector_names[sector]} via Midpoint"
+                    candidates.append(ev)
+                if not candidates:
+                    ev = _evaluate_route(graph, leg1, max(d1, 1000.0), prefer_beach, avoid_crossings, "One-Way to Midpoint")
+                    ev["name"] = "Scenic to Midpoint"
+                    candidates.append(ev)
+
+    elif clean_mode == "round_trip" and has_via and via_node is not None:
+        # CASE 4: Round Trip Start -> Middle Waypoint -> (Optional Scenic Extension) -> Start
+        _, dist1_map, p1 = _dijkstra_tree(
+            graph, start_node, max(target_m * 0.9, 16000.0), prefer_beach, avoid_crossings, target_node=via_node
+        )
+        leg1 = _reconstruct_path(p1, start_node, via_node)
+        if leg1:
+            d1 = dist1_map.get(via_node, 0.0)
+            leg1_edges = _path_edges(leg1)
+
+            # Option A: Direct Loop (start -> via -> start, avoiding outbound edges)
+            _, _, ret_parent = _dijkstra_tree(
+                graph,
+                via_node,
+                max(target_m * 1.1, d1 * 1.6 + 2000.0),
+                prefer_beach,
+                avoid_crossings,
+                target_node=start_node,
+                penalized_edges=leg1_edges,
+            )
+            inbound = _reconstruct_path(ret_parent, via_node, start_node)
+            direct_loop_m = 0.0
+            if len(inbound) >= 3:
+                loop_nodes = leg1 + inbound[1:]
+                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Loop via Midpoint")
+                direct_loop_m = ev_loop["distance_km"] * 1000.0
+                ev_loop["name"] = (
+                    "Beach Loop via Midpoint" if ev_loop["beach_percent"] >= 25 else "Loop via Midpoint"
+                )
+                candidates.append(ev_loop)
+
+            # Option B: If direct loop is shorter than target_m, extend past the midpoint to hit target distance!
+            if direct_loop_m < target_m * 0.88 and target_m - d1 > 1200.0:
+                extra_budget = max(800.0, (target_m - d1) * 0.65)
+                ext_cost, ext_dist, ext_parent = _dijkstra_tree(
+                    graph, via_node, extra_budget * 1.15, prefer_beach, avoid_crossings, penalized_edges=leg1_edges
+                )
+                via_coord = graph["nodes"][via_node]
+                sector_ext: Dict[int, Tuple[float, int]] = {}
+                for nid, d_ext in ext_dist.items():
+                    if d_ext < 350.0:
+                        continue
+                    nlat, nlon = graph["nodes"][nid]
+                    est_total = d1 + d_ext + haversine_m(nlat, nlon, start_coord[0], start_coord[1]) * 1.18
+                    if abs(est_total - target_m) > max(1200.0, target_m * 0.22):
+                        continue
+                    sector = int(bearing_deg(via_coord[0], via_coord[1], nlat, nlon) // 60)
+                    ratio = ext_cost[nid] / max(1.0, d_ext)
+                    if sector not in sector_ext or ratio < sector_ext[sector][0]:
+                        sector_ext[sector] = (ratio, nid)
+
+                ext_sector_names = ["North", "NE", "SE", "South", "SW", "NW"]
+                for sec_idx, (_, ext_nid) in sorted(sector_ext.items(), key=lambda kv: kv[1][0])[:3]:
+                    mid_ext = _reconstruct_path(ext_parent, via_node, ext_nid)
+                    if len(mid_ext) < 3:
+                        continue
+                    out_full = leg1 + mid_ext[1:]
+                    out_edges = _path_edges(out_full)
+                    _, _, ret2_parent = _dijkstra_tree(
+                        graph,
+                        ext_nid,
+                        target_m * 0.85,
+                        prefer_beach,
+                        avoid_crossings,
+                        target_node=start_node,
+                        penalized_edges=out_edges,
+                    )
+                    ret2 = _reconstruct_path(ret2_parent, ext_nid, start_node)
+                    if len(ret2) >= 3:
+                        ev_ext = _evaluate_route(
+                            graph, out_full + ret2[1:], target_m, prefer_beach, avoid_crossings, "Extended Loop via Midpoint"
+                        )
+                        if abs(ev_ext["distance_km"] - distance_km) <= max(1.5, distance_km * 0.24):
+                            dir_lbl = ext_sector_names[sec_idx % len(ext_sector_names)]
+                            ev_ext["name"] = (
+                                f"{dir_lbl} Beach Loop via Mid" if ev_ext["beach_percent"] >= 25 else f"{dir_lbl} Loop via Mid"
+                            )
+                            candidates.append(ev_ext)
+
+            # Option C: Out & Back via Midpoint
+            ob_nodes = leg1 + list(reversed(leg1[:-1]))
+            ev_ob = _evaluate_route(graph, ob_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back via Midpoint")
+            ev_ob["name"] = "Beach Out & Back" if ev_ob["beach_percent"] >= 25 else "Out & Back via Midpoint"
+            candidates.append(ev_ob)
 
     elif clean_mode == "one_way":
         # Auto-pick best destinations across distinct compass sectors at ~target_m

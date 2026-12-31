@@ -41,8 +41,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
@@ -78,6 +80,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -246,6 +250,7 @@ private fun buildBundledLeafletHtml(
             });
 
             var startMarker = null;
+            var viaMarker = null;
             var endMarker = null;
             var routeLine = null;
             var crossingLayer = L.layerGroup().addTo(map);
@@ -258,12 +263,23 @@ private fun buildBundledLeafletHtml(
               if (pan) map.setView([lat, lon], Math.max(map.getZoom(), 14));
             };
 
-            window.setEndPin = function(lat, lon) {
+            window.setViaPin = function(lat, lon, pan) {
+              if (viaMarker) { map.removeLayer(viaMarker); viaMarker = null; }
+              if (lat !== null && lon !== null) {
+                viaMarker = L.circleMarker([lat, lon], {
+                  radius: 9, fillColor: '#A855F7', color: '#ffffff', weight: 3, opacity: 1, fillOpacity: 0.98
+                }).addTo(map);
+                if (pan) map.setView([lat, lon], Math.max(map.getZoom(), 14));
+              }
+            };
+
+            window.setEndPin = function(lat, lon, pan) {
               if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
               if (lat !== null && lon !== null) {
                 endMarker = L.circleMarker([lat, lon], {
                   radius: 9, fillColor: '#F43F5E', color: '#ffffff', weight: 3, opacity: 1, fillOpacity: 0.98
                 }).addTo(map);
+                if (pan) map.setView([lat, lon], Math.max(map.getZoom(), 14));
               }
             };
 
@@ -311,19 +327,27 @@ fun RoutePlannerDialog(
     val isDark = isSystemInDarkTheme()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     val initialLoc = remember { getBestLastKnownLocation(context) }
     var startLat by remember { mutableDoubleStateOf(initialLoc?.latitude ?: 32.0835) }
     var startLon by remember { mutableDoubleStateOf(initialLoc?.longitude ?: 34.7692) }
     var startLabel by remember {
-        mutableStateOf(if (initialLoc != null) "Current GPS Location" else "Tap map, use GPS, or search start")
+        mutableStateOf(if (initialLoc != null) "Current GPS Location" else "Tap map, use GPS, or search")
     }
     var isLocating by remember { mutableStateOf(false) }
 
     var mode by remember { mutableStateOf("round_trip") } // round_trip | one_way
-    var pickingEnd by remember { mutableStateOf(false) }
+    var activePoint by remember { mutableStateOf("start") } // "start" | "via" | "end"
+
+    var viaLat by remember { mutableStateOf<Double?>(null) }
+    var viaLon by remember { mutableStateOf<Double?>(null) }
+    var viaLabel by remember { mutableStateOf<String?>(null) }
+
     var endLat by remember { mutableStateOf<Double?>(null) }
     var endLon by remember { mutableStateOf<Double?>(null) }
+    var endLabel by remember { mutableStateOf<String?>(null) }
 
     var distanceKm by remember { mutableFloatStateOf(initialDistanceKm.toFloat().coerceIn(2f, 25f)) }
     var preferBeach by remember { mutableStateOf(true) }
@@ -332,6 +356,7 @@ fun RoutePlannerDialog(
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<PlaceSearchItem>>(emptyList()) }
+    var searchError by remember { mutableStateOf<String?>(null) }
 
     var isPlanning by remember { mutableStateOf(false) }
     var planError by remember { mutableStateOf<String?>(null) }
@@ -348,7 +373,8 @@ fun RoutePlannerDialog(
         startLat = loc.latitude
         startLon = loc.longitude
         startLabel = "My Location (${String.format("%.4f", loc.latitude)}, ${String.format("%.4f", loc.longitude)})"
-        pickingEnd = false
+        activePoint = "start"
+        searchError = null
         planError = null
         webViewRef?.evaluateJavascript("window.setStartPin($startLat, $startLon, true);", null)
     }
@@ -404,15 +430,22 @@ fun RoutePlannerDialog(
 
     val runSearch: () -> Unit = {
         val q = searchQuery.trim()
-        if (q.length >= 2 && !isSearching) {
+        if (q.length < 2) {
+            searchError = "Type at least 2 characters to search."
+        } else if (!isSearching) {
+            keyboardController?.hide()
+            focusManager.clearFocus()
             scope.launch {
                 isSearching = true
-                planError = null
-                DashboardRepository.searchPlaces(context, q).onSuccess {
+                searchError = null
+                searchResults = emptyList()
+                DashboardRepository.searchPlaces(context, q, biasLat = startLat, biasLon = startLon).onSuccess {
                     searchResults = it
-                    if (it.isEmpty()) planError = "No places found for '$q'."
+                    if (it.isEmpty()) {
+                        searchError = "No places found for '$q'. Try a street + city or nearby landmark."
+                    }
                 }.onFailure { ex ->
-                    planError = ex.message ?: "Search failed"
+                    searchError = ex.message ?: "Search failed — check connection and try again."
                 }
                 isSearching = false
             }
@@ -420,19 +453,24 @@ fun RoutePlannerDialog(
     }
 
     val runPlan: () -> Unit = {
+        keyboardController?.hide()
+        focusManager.clearFocus()
         scope.launch {
             isPlanning = true
             planError = null
             pushedCourse = null
+            val effectiveMode = if (endLat != null && endLon != null) "one_way" else mode
             val req = RoutePlanRequest(
                 startLat = startLat,
                 startLon = startLon,
                 distanceKm = ((distanceKm * 2f).roundToInt() / 2.0),
-                mode = mode,
+                mode = effectiveMode,
                 preferBeach = preferBeach,
                 avoidCrossings = avoidCrossings,
-                endLat = if (mode == "one_way") endLat else null,
-                endLon = if (mode == "one_way") endLon else null
+                endLat = if (effectiveMode == "one_way") endLat else null,
+                endLon = if (effectiveMode == "one_way") endLon else null,
+                viaLat = viaLat,
+                viaLon = viaLon
             )
             DashboardRepository.planRunningRoutes(context, req).onSuccess { resp ->
                 routes = resp.routes
@@ -476,8 +514,16 @@ fun RoutePlannerDialog(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (pickingEnd) "Tap map to place Finish pin" else startLabel,
-                        color = if (pickingEnd) palette.coral else palette.cyan,
+                        text = when (activePoint) {
+                            "via" -> "Tap map or search to set Middle pass-through point"
+                            "end" -> "Tap map or search to set Stop / Finish point"
+                            else -> startLabel
+                        },
+                        color = when (activePoint) {
+                            "via" -> Color(0xFFA855F7)
+                            "end" -> palette.coral
+                            else -> palette.cyan
+                        },
                         fontSize = 11.sp,
                         maxLines = 1
                     )
@@ -517,7 +563,7 @@ fun RoutePlannerDialog(
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            settings.userAgentString = "GarminLiveDashboard/2.3.2 (Android)"
+                            settings.userAgentString = "GarminLiveDashboard/2.4 (Android)"
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     mapReady = true
@@ -526,16 +572,29 @@ fun RoutePlannerDialog(
                             }
                             addJavascriptInterface(
                                 MapJsBridge { lat, lon ->
-                                    if (pickingEnd && mode == "one_way") {
-                                        endLat = lat
-                                        endLon = lon
-                                        pickingEnd = false
-                                        evaluateJavascript("window.setEndPin($lat, $lon);", null)
-                                    } else {
-                                        startLat = lat
-                                        startLon = lon
-                                        startLabel = "Pinned (${String.format("%.4f", lat)}, ${String.format("%.4f", lon)})"
-                                        evaluateJavascript("window.setStartPin($lat, $lon, false);", null)
+                                    val coordStr = "Pinned (${String.format("%.4f", lat)}, ${String.format("%.4f", lon)})"
+                                    when (activePoint) {
+                                        "via" -> {
+                                            viaLat = lat
+                                            viaLon = lon
+                                            viaLabel = coordStr
+                                            activePoint = "start"
+                                            evaluateJavascript("window.setViaPin($lat, $lon, false);", null)
+                                        }
+                                        "end" -> {
+                                            endLat = lat
+                                            endLon = lon
+                                            endLabel = coordStr
+                                            mode = "one_way"
+                                            activePoint = "start"
+                                            evaluateJavascript("window.setEndPin($lat, $lon, false);", null)
+                                        }
+                                        else -> {
+                                            startLat = lat
+                                            startLon = lon
+                                            startLabel = coordStr
+                                            evaluateJavascript("window.setStartPin($lat, $lon, false);", null)
+                                        }
                                     }
                                 },
                                 "AndroidMap"
@@ -562,7 +621,7 @@ fun RoutePlannerDialog(
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "● Start  ● Crossing  Tap map to move pin",
+                        text = "● Start  ● Mid  ● Stop  ● Crossing",
                         color = palette.textSecondary,
                         fontSize = 10.sp
                     )
@@ -596,7 +655,76 @@ fun RoutePlannerDialog(
                     }
                 }
 
-                // Or Search Any Start Location
+                // Route Waypoints Card: Start + Optional Middle Pass-Through + Optional Stop Point
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "ROUTE POINTS (TAP A ROW TO SEARCH OR PIN ON MAP)",
+                            color = palette.textMuted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        WaypointSelectorRow(
+                            roleLabel = "Start",
+                            valueText = startLabel,
+                            dotColor = palette.emerald,
+                            isSelected = activePoint == "start",
+                            canClear = false,
+                            onSelect = {
+                                activePoint = "start"
+                                searchError = null
+                            },
+                            onClear = {}
+                        )
+                        WaypointSelectorRow(
+                            roleLabel = "Middle Point",
+                            valueText = viaLabel ?: "Optional — pass through this point",
+                            dotColor = Color(0xFFA855F7),
+                            isSelected = activePoint == "via",
+                            canClear = viaLat != null,
+                            onSelect = {
+                                activePoint = "via"
+                                searchError = null
+                            },
+                            onClear = {
+                                viaLat = null
+                                viaLon = null
+                                viaLabel = null
+                                if (activePoint == "via") activePoint = "start"
+                                webViewRef?.evaluateJavascript("window.setViaPin(null, null, false);", null)
+                            }
+                        )
+                        WaypointSelectorRow(
+                            roleLabel = "Stop Point",
+                            valueText = endLabel ?: if (mode == "one_way") "Optional — auto scenic finish" else "Optional — sets One-Way finish",
+                            dotColor = palette.coral,
+                            isSelected = activePoint == "end",
+                            canClear = endLat != null,
+                            onSelect = {
+                                activePoint = "end"
+                                searchError = null
+                            },
+                            onClear = {
+                                endLat = null
+                                endLon = null
+                                endLabel = null
+                                if (activePoint == "end") activePoint = "start"
+                                webViewRef?.evaluateJavascript("window.setEndPin(null, null, false);", null)
+                            }
+                        )
+                    }
+                }
+
+                // Search Bar targeting the currently selected waypoint (Start / Middle / Stop)
+                val targetTitle = when (activePoint) {
+                    "via" -> "Middle point"
+                    "end" -> "Stop point"
+                    else -> "Start point"
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -604,8 +732,11 @@ fun RoutePlannerDialog(
                 ) {
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Or search start (e.g. Gordon Beach, Park)", fontSize = 12.sp) },
+                        onValueChange = {
+                            searchQuery = it
+                            if (searchError != null) searchError = null
+                        },
+                        placeholder = { Text("Search $targetTitle (street, beach, park)", fontSize = 12.sp) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { runSearch() }),
@@ -616,49 +747,93 @@ fun RoutePlannerDialog(
                         onClick = runSearch,
                         enabled = !isSearching && searchQuery.trim().length >= 2,
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(palette.bgTile)
+                            .background(if (searchQuery.trim().length >= 2) palette.cyan else palette.bgTile)
                     ) {
                         if (isSearching) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.cyan)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
                         } else {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search place", tint = palette.cyan)
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = "Search place",
+                                tint = if (searchQuery.trim().length >= 2) Color(0xFF06101B) else palette.textMuted
+                            )
                         }
                     }
+                }
+
+                if (!searchError.isNullOrBlank()) {
+                    Text(
+                        text = searchError!!,
+                        color = palette.coral,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
 
                 if (searchResults.isNotEmpty()) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                        border = BorderStroke(1.2.dp, palette.cyan.copy(alpha = 0.65f)),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "TAP A PLACE TO SET ${targetTitle.uppercase()}:",
+                                color = palette.cyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                             searchResults.forEach { item ->
-                                Column(
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.bgCard.copy(alpha = 0.55f))
                                         .clickable {
-                                            if (pickingEnd && mode == "one_way") {
-                                                endLat = item.lat
-                                                endLon = item.lon
-                                                pickingEnd = false
-                                                webViewRef?.evaluateJavascript("window.setEndPin(${item.lat}, ${item.lon});", null)
-                                            } else {
-                                                startLat = item.lat
-                                                startLon = item.lon
-                                                startLabel = item.name
-                                                webViewRef?.evaluateJavascript("window.setStartPin(${item.lat}, ${item.lon}, true);", null)
+                                            when (activePoint) {
+                                                "via" -> {
+                                                    viaLat = item.lat
+                                                    viaLon = item.lon
+                                                    viaLabel = item.name
+                                                    webViewRef?.evaluateJavascript("window.setViaPin(${item.lat}, ${item.lon}, true);", null)
+                                                }
+                                                "end" -> {
+                                                    endLat = item.lat
+                                                    endLon = item.lon
+                                                    endLabel = item.name
+                                                    mode = "one_way"
+                                                    webViewRef?.evaluateJavascript("window.setEndPin(${item.lat}, ${item.lon}, true);", null)
+                                                }
+                                                else -> {
+                                                    startLat = item.lat
+                                                    startLon = item.lon
+                                                    startLabel = item.name
+                                                    webViewRef?.evaluateJavascript("window.setStartPin(${item.lat}, ${item.lon}, true);", null)
+                                                }
                                             }
+                                            activePoint = "start"
                                             searchResults = emptyList()
                                             searchQuery = ""
+                                            searchError = null
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(item.name, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(item.fullName, color = palette.textMuted, fontSize = 10.sp, maxLines = 1)
+                                    Icon(
+                                        Icons.Rounded.LocationOn,
+                                        contentDescription = null,
+                                        tint = palette.cyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.name, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(item.fullName, color = palette.textMuted, fontSize = 10.sp, maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -713,10 +888,11 @@ fun RoutePlannerDialog(
                                         .clickable {
                                             mode = key
                                             if (key == "round_trip") {
-                                                pickingEnd = false
+                                                if (activePoint == "end") activePoint = "start"
                                                 endLat = null
                                                 endLon = null
-                                                webViewRef?.evaluateJavascript("window.setEndPin(null, null);", null)
+                                                endLabel = null
+                                                webViewRef?.evaluateJavascript("window.setEndPin(null, null, false);", null)
                                             }
                                         },
                                     colors = CardDefaults.cardColors(containerColor = if (selected) palette.aiBg else palette.bgCard),
@@ -726,44 +902,6 @@ fun RoutePlannerDialog(
                                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
                                         Text(label, color = if (selected) palette.cyan else palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
-                                }
-                            }
-                        }
-
-                        if (mode == "one_way") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (endLat != null) "Finish pinned on map" else "Finish: Auto best beach/scenic direction",
-                                    color = palette.textSecondary,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        if (endLat != null) {
-                                            endLat = null
-                                            endLon = null
-                                            pickingEnd = false
-                                            webViewRef?.evaluateJavascript("window.setEndPin(null, null);", null)
-                                        } else {
-                                            pickingEnd = !pickingEnd
-                                        }
-                                    }
-                                ) {
-                                    Text(
-                                        text = when {
-                                            endLat != null -> "Clear End"
-                                            pickingEnd -> "Cancel Tap"
-                                            else -> "Pick End on Map"
-                                        },
-                                        color = palette.cyan,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
                                 }
                             }
                         }
@@ -932,6 +1070,58 @@ fun RoutePlannerDialog(
 
                 Spacer(Modifier.height(18.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun WaypointSelectorRow(
+    roleLabel: String,
+    valueText: String,
+    dotColor: Color,
+    isSelected: Boolean,
+    canClear: Boolean,
+    onSelect: () -> Unit,
+    onClear: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isSelected) palette.aiBg else palette.bgCard)
+            .clickable { onSelect() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isSelected) "$roleLabel (Editing — tap map or search)" else roleLabel,
+                color = if (isSelected) dotColor else palette.textMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = valueText,
+                color = if (canClear || roleLabel == "Start") palette.textPrimary else palette.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (canClear || roleLabel == "Start") FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+        if (canClear) {
+            IconButton(onClick = onClear, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear $roleLabel", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+            }
+        } else if (!isSelected) {
+            Icon(Icons.Rounded.AddLocationAlt, contentDescription = "Set $roleLabel", tint = dotColor.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
         }
     }
 }

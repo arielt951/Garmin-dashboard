@@ -1207,6 +1207,8 @@ class RoutePlanRequest(BaseModel):
     avoid_crossings: bool = True
     end_lat: Optional[float] = None
     end_lon: Optional[float] = None
+    via_lat: Optional[float] = None
+    via_lon: Optional[float] = None
 
 
 class PushRouteGarminRequest(BaseModel):
@@ -2025,13 +2027,17 @@ def _require_auth_for_routes(
 def route_place_search(
     request: Request,
     q: str = Query(default="", min_length=2, max_length=120),
+    lat: Optional[float] = Query(default=None),
+    lon: Optional[float] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
     _require_auth_for_routes(authorization, x_api_key)
     bearer = _extract_bearer(authorization)
-    _rate_limiter.check(f"geo:{_rate_key_for_user(bearer, request)}", 20, 60, "Too many searches. Wait a moment.")
-    return {"results": search_places(q, limit=5)}
+    _rate_limiter.check(f"geo:{_rate_key_for_user(bearer, request)}", 30, 60, "Too many searches. Wait a moment.")
+    bias_lat = lat if (lat is not None and -90.0 <= lat <= 90.0) else None
+    bias_lon = lon if (lon is not None and -180.0 <= lon <= 180.0) else None
+    return {"results": search_places(q, limit=6, lat=bias_lat, lon=bias_lon)}
 
 
 @app.post("/api/routes/plan")
@@ -2054,6 +2060,9 @@ def route_plan(
     if req.end_lat is not None and req.end_lon is not None:
         if not (-90.0 <= req.end_lat <= 90.0 and -180.0 <= req.end_lon <= 180.0):
             raise HTTPException(status_code=400, detail="Invalid destination coordinates.")
+    if req.via_lat is not None and req.via_lon is not None:
+        if not (-90.0 <= req.via_lat <= 90.0 and -180.0 <= req.via_lon <= 180.0):
+            raise HTTPException(status_code=400, detail="Invalid middle waypoint coordinates.")
     try:
         return plan_running_routes(
             start_lat=req.start_lat,
@@ -2064,6 +2073,8 @@ def route_plan(
             avoid_crossings=req.avoid_crossings,
             end_lat=req.end_lat,
             end_lon=req.end_lon,
+            via_lat=req.via_lat,
+            via_lon=req.via_lon,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

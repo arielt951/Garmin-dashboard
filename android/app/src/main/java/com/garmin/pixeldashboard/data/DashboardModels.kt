@@ -858,7 +858,9 @@ data class RoutePlanRequest(
     @SerialName("prefer_beach") val preferBeach: Boolean = true,
     @SerialName("avoid_crossings") val avoidCrossings: Boolean = true,
     @SerialName("end_lat") val endLat: Double? = null,
-    @SerialName("end_lon") val endLon: Double? = null
+    @SerialName("end_lon") val endLon: Double? = null,
+    @SerialName("via_lat") val viaLat: Double? = null,
+    @SerialName("via_lon") val viaLon: Double? = null
 )
 
 @Serializable
