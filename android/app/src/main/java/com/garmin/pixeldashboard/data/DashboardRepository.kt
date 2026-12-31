@@ -552,16 +552,48 @@ object DashboardRepository {
         }
     }
 
+    suspend fun fetchSavedRunRoutes(
+        context: Context,
+        refresh: Boolean = false
+    ): Result<SavedRunRoutesResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val url = if (refresh) "$baseUrl/api/routes/saved?refresh=true" else "$baseUrl/api/routes/saved"
+        val req = Request.Builder()
+            .url(url)
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<SavedRunRoutesResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Saved routes sync failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected saved routes response.")
+            }
+        }
+    }
+
     suspend fun pushRouteToGarmin(
         context: Context,
         routeName: String,
-        points: List<List<Double>>
+        points: List<List<Double>>,
+        activityId: Long? = null
     ): Result<PushRouteGarminResponse> = withContext(Dispatchers.IO) {
         val state = DashboardStore.getState(context)
         val baseUrl = state.config.effectiveServerUrl()
         validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
         val payload = DashboardStore.json.encodeToString(
-            PushRouteGarminRequest(routeName = routeName, points = points)
+            PushRouteGarminRequest(routeName = routeName, points = points, activityId = activityId)
         )
         val req = Request.Builder()
             .url("$baseUrl/api/routes/push-garmin")

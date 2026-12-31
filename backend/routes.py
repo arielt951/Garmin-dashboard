@@ -5,6 +5,7 @@ import math
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -1170,27 +1171,282 @@ def build_gpx_string(name: str, points: List[List[float]]) -> str:
     )
 
 
+def _simplify_gps_points(
+    raw_points: List[Tuple[float, float]],
+    min_step_m: float = 25.0,
+    max_points: int = 280,
+) -> List[List[float]]:
+    """Downsample GPS track points for compact storage, crisp map display, and GPX export."""
+    cleaned: List[Tuple[float, float]] = []
+    for lat, lon in raw_points:
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        if abs(lat) < 0.0001 and abs(lon) < 0.0001:
+            continue
+        cleaned.append((lat, lon))
+    if len(cleaned) < 2:
+        return []
+
+    out: List[List[float]] = [[round(cleaned[0][0], 6), round(cleaned[0][1], 6)]]
+    for lat, lon in cleaned[1:-1]:
+        prev = out[-1]
+        if haversine_m(prev[0], prev[1], lat, lon) >= min_step_m:
+            out.append([round(lat, 6), round(lon, 6)])
+    end_lat, end_lon = round(cleaned[-1][0], 6), round(cleaned[-1][1], 6)
+    if out[-1] != [end_lat, end_lon]:
+        out.append([end_lat, end_lon])
+
+    if len(out) > max_points:
+        step = (len(out) - 1) / float(max_points - 1)
+        sampled = [out[int(round(i * step))] for i in range(max_points - 1)]
+        sampled.append(out[-1])
+        out = sampled
+    return out
+
+
+def _extract_points_from_details(details: Any) -> List[Tuple[float, float]]:
+    if not isinstance(details, dict):
+        return []
+    geo = details.get("geoPolylineDTO")
+    if not isinstance(geo, dict):
+        return []
+    poly = geo.get("polyline")
+    if not isinstance(poly, list):
+        return []
+    pts: List[Tuple[float, float]] = []
+    for item in poly:
+        if isinstance(item, dict):
+            lat = item.get("lat") if item.get("lat") is not None else item.get("latitude")
+            lon = item.get("lon") if item.get("lon") is not None else item.get("longitude")
+            if lat is not None and lon is not None:
+                try:
+                    pts.append((float(lat), float(lon)))
+                except (TypeError, ValueError):
+                    continue
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            try:
+                pts.append((float(item[0]), float(item[1])))
+            except (TypeError, ValueError):
+                continue
+    return pts
+
+
+def _extract_points_from_gpx_bytes(gpx_bytes: bytes) -> List[Tuple[float, float]]:
+    if not gpx_bytes:
+        return []
+    pts: List[Tuple[float, float]] = []
+    try:
+        root = ET.fromstring(gpx_bytes)
+        for el in root.iter():
+            tag = el.tag.rsplit("}", 1)[-1].lower()
+            if tag == "trkpt":
+                lat_s = el.attrib.get("lat")
+                lon_s = el.attrib.get("lon")
+                if lat_s is not None and lon_s is not None:
+                    pts.append((float(lat_s), float(lon_s)))
+    except Exception as exc:
+        logger.warning("Failed parsing activity GPX track: %s", exc)
+    return pts
+
+
+def _format_run_pace(dist_m: float, dur_s: float) -> Optional[str]:
+    if dist_m <= 100.0 or dur_s <= 10.0:
+        return None
+    sec_per_km = dur_s / (dist_m / 1000.0)
+    if sec_per_km < 120 or sec_per_km > 1500:
+        return None
+    mins = int(sec_per_km // 60)
+    secs = int(round(sec_per_km % 60))
+    if secs == 60:
+        mins += 1
+        secs = 0
+    return f"{mins}:{secs:02d} /km"
+
+
+def fetch_past_run_routes(
+    client: Garmin,
+    limit: int = 5,
+    existing_routes: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch and store up to `limit` most recent outdoor GPS running routes from Garmin Connect."""
+    max_routes = max(1, min(20, int(limit)))
+    cached_by_id: Dict[int, Dict[str, Any]] = {}
+    for item in existing_routes or []:
+        if isinstance(item, dict) and item.get("activity_id") and isinstance(item.get("points"), list) and len(item["points"]) >= 2:
+            try:
+                cached_by_id[int(item["activity_id"])] = item
+            except (TypeError, ValueError):
+                continue
+
+    activities = client.get_activities(0, 40) or []
+    saved: List[Dict[str, Any]] = []
+
+    for act in activities:
+        if len(saved) >= max_routes:
+            break
+        if not isinstance(act, dict):
+            continue
+        type_key = str((act.get("activityType") or {}).get("typeKey") or "").lower()
+        is_outdoor_run = (
+            ("running" in type_key or type_key in ("trail_running", "street_running", "track_running"))
+            and "treadmill" not in type_key
+            and "indoor" not in type_key
+        )
+        if not is_outdoor_run:
+            continue
+        if act.get("hasPolyline") is False:
+            continue
+        dist_m = float(act.get("distance") or 0.0)
+        if dist_m < 400.0:
+            continue
+        try:
+            act_id = int(act["activityId"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        # Reuse cached GPS route geometry if we already saved this activity
+        if act_id in cached_by_id:
+            saved.append(cached_by_id[act_id])
+            continue
+
+        raw_pts: List[Tuple[float, float]] = []
+        try:
+            details = client.get_activity_details(str(act_id), maxchart=10, maxpoly=800)
+            raw_pts = _extract_points_from_details(details)
+        except Exception as exc:
+            logger.warning("get_activity_details failed for %s: %s", act_id, exc)
+
+        if len(raw_pts) < 2:
+            try:
+                gpx_raw = client.download_activity(str(act_id), dl_fmt=client.ActivityDownloadFormat.GPX)
+                if isinstance(gpx_raw, (bytes, bytearray)):
+                    raw_pts = _extract_points_from_gpx_bytes(bytes(gpx_raw))
+            except Exception as exc:
+                logger.warning("GPX fallback failed for %s: %s", act_id, exc)
+
+        points = _simplify_gps_points(raw_pts, min_step_m=25.0, max_points=280)
+        if len(points) < 2:
+            continue
+
+        dur_s = float(act.get("duration") or 0.0)
+        elev_m = int(round(float(act.get("elevationGain") or 0.0)))
+        avg_hr = int(round(float(act["averageHR"]))) if act.get("averageHR") else None
+        start_local = str(act.get("startTimeLocal") or "")
+        date_iso = start_local[:10] if len(start_local) >= 10 else ""
+        name = str(act.get("activityName") or "").strip() or f"Run {date_iso}".strip()
+        location_name = str(act.get("locationName") or "").strip()
+
+        saved.append(
+            {
+                "activity_id": act_id,
+                "name": name,
+                "date": date_iso,
+                "distance_km": round(dist_m / 1000.0, 2),
+                "duration_min": int(round(dur_s / 60.0)),
+                "avg_pace_display": _format_run_pace(dist_m, dur_s),
+                "elevation_gain_m": elev_m,
+                "avg_hr": avg_hr,
+                "location_name": location_name,
+                "points": points,
+                "google_maps_url": _build_google_maps_url(points),
+                "garmin_activity_url": f"https://connect.garmin.com/modern/activity/{act_id}",
+            }
+        )
+
+    return saved
+
+
+def _extract_json_payload(resp_or_dict: Any) -> Dict[str, Any]:
+    if isinstance(resp_or_dict, dict):
+        return resp_or_dict
+    if hasattr(resp_or_dict, "json"):
+        try:
+            data = resp_or_dict.json()
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
 def push_route_course_to_garmin(
     client: Garmin,
     route_name: str,
     points: List[List[float]],
+    activity_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Export route coordinates to GPX and upload as a navigable Garmin Connect Course."""
+    """Export route coordinates to GPX, upload as a Garmin Connect Course, and queue to watch."""
     if len(points) < 2:
         raise ValueError("Route needs at least 2 GPS points to upload to Garmin.")
-    gpx_xml = build_gpx_string(route_name, points)
-    with tempfile.TemporaryDirectory(prefix="garmin_gpx_") as tmp_dir:
-        gpx_path = Path(tmp_dir) / "running_route.gpx"
-        gpx_path.write_text(gpx_xml, encoding="utf-8")
-        uploaded = client.import_course(str(gpx_path))
 
-    course_id = None
-    if isinstance(uploaded, dict):
-        course_id = uploaded.get("courseId") or uploaded.get("id")
+    uploaded_data: Dict[str, Any] = {}
+    safe_title = (route_name or "Garmin Live Run")[:64]
+
+    # Try GPX import first (works for both planned and past saved routes)
+    try:
+        gpx_xml = build_gpx_string(safe_title, points)
+        with tempfile.TemporaryDirectory(prefix="garmin_gpx_") as tmp_dir:
+            gpx_path = Path(tmp_dir) / "running_route.gpx"
+            gpx_path.write_text(gpx_xml, encoding="utf-8")
+            uploaded = client.import_course(str(gpx_path))
+            uploaded_data = _extract_json_payload(uploaded)
+    except Exception as gpx_exc:
+        if activity_id:
+            logger.warning("GPX import_course failed (%s); falling back to convert_activity_to_course(%s)", gpx_exc, activity_id)
+            course_draft = client.convert_activity_to_course(int(activity_id))
+            if isinstance(course_draft, dict):
+                course_draft["courseName"] = safe_title
+                created = client.create_course(course_draft)
+                uploaded_data = _extract_json_payload(created)
+            else:
+                raise gpx_exc
+        else:
+            raise
+
+    course_id = uploaded_data.get("courseId") or uploaded_data.get("id")
+    if course_id is not None:
+        try:
+            course_id = int(course_id)
+        except (TypeError, ValueError):
+            course_id = None
+
+    # Best-effort: queue the newly created course directly to the user's primary/last-used Garmin watch
+    queued_to_watch = False
+    device_name: Optional[str] = None
+    if course_id:
+        try:
+            last_dev = client.get_device_last_used() or {}
+            dev_id = last_dev.get("userDeviceId")
+            device_name = last_dev.get("lastUsedDeviceName")
+            if dev_id:
+                msg_payload = [
+                    {
+                        "deviceId": int(dev_id),
+                        "messageUrl": f"course-service/course/fit/{course_id}/0?elevation=true",
+                        "messageType": "courses",
+                        "groupName": None,
+                        "messageName": safe_title,
+                        "priority": 1,
+                        "fileType": "FIT",
+                        "metaDataId": int(course_id),
+                    }
+                ]
+                client.client.post(
+                    "connectapi",
+                    client.garmin_connect_devicemessage_url,
+                    json=msg_payload,
+                    api=True,
+                )
+                queued_to_watch = True
+        except Exception as exc:
+            logger.info("Course %s saved to Garmin Connect (watch auto-queue skipped: %s)", course_id, exc)
+
     return {
         "status": "ok",
         "course_id": course_id,
-        "course_name": route_name,
+        "course_name": safe_title,
+        "queued_to_watch": queued_to_watch,
+        "device_name": device_name,
         "garmin_url": (
             f"https://connect.garmin.com/modern/course/{course_id}"
             if course_id

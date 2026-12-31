@@ -901,7 +901,8 @@ data class RoutePlanResponse(
 @Serializable
 data class PushRouteGarminRequest(
     @SerialName("route_name") val routeName: String,
-    val points: List<List<Double>>
+    val points: List<List<Double>>,
+    @SerialName("activity_id") val activityId: Long? = null
 )
 
 @Serializable
@@ -909,6 +910,33 @@ data class PushRouteGarminResponse(
     val status: String = "",
     @SerialName("course_id") val courseId: Long? = null,
     @SerialName("course_name") val courseName: String = "",
+    @SerialName("queued_to_watch") val queuedToWatch: Boolean = false,
+    @SerialName("device_name") val deviceName: String? = null,
     @SerialName("garmin_url") val garminUrl: String? = null,
+    val detail: String? = null
+)
+
+@Serializable
+data class SavedRunRoute(
+    @SerialName("activity_id") val activityId: Long = 0L,
+    val name: String = "Past Run",
+    val date: String = "",
+    @SerialName("distance_km") val distanceKm: Double = 0.0,
+    @SerialName("duration_min") val durationMin: Int = 0,
+    @SerialName("avg_pace_display") val avgPaceDisplay: String? = null,
+    @SerialName("elevation_gain_m") val elevationGainM: Int = 0,
+    @SerialName("avg_hr") val avgHr: Int? = null,
+    @SerialName("location_name") val locationName: String = "",
+    val points: List<List<Double>> = emptyList(),
+    @SerialName("google_maps_url") val googleMapsUrl: String = "",
+    @SerialName("garmin_activity_url") val garminActivityUrl: String = ""
+)
+
+@Serializable
+data class SavedRunRoutesResponse(
+    val routes: List<SavedRunRoute> = emptyList(),
+    @SerialName("synced_at") val syncedAt: String? = null,
+    @SerialName("max_saved") val maxSaved: Int = 5,
+    @SerialName("from_cache") val fromCache: Boolean = false,
     val detail: String? = null
 )

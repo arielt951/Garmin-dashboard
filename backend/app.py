@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -38,6 +38,7 @@ from coach import (
     refine_coach_plan,
 )
 from routes import (
+    fetch_past_run_routes,
     plan_running_routes,
     push_route_course_to_garmin,
     search_places,
@@ -1214,6 +1215,7 @@ class RoutePlanRequest(BaseModel):
 class PushRouteGarminRequest(BaseModel):
     route_name: str
     points: List[List[float]]
+    activity_id: Optional[int] = None
 
 
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
@@ -2083,6 +2085,111 @@ def route_plan(
         raise HTTPException(status_code=502, detail=f"Route planner failed: {exc}") from exc
 
 
+_cached_past_routes: Optional[Dict[str, Any]] = None
+SAVED_ROUTES_MAX = 5
+SAVED_ROUTES_TTL_SECONDS = 21600  # 6 hours auto-refresh unless user taps Sync
+
+
+@app.get("/api/routes/saved")
+def route_saved_past_runs(
+    request: Request,
+    refresh: bool = Query(default=False),
+    limit: int = Query(default=SAVED_ROUTES_MAX, ge=1, le=SAVED_ROUTES_MAX),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Return the user's last 5 outdoor Garmin running routes saved in memory (Firestore), syncing on demand."""
+    global _cached_past_routes
+    session = _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    now = time.time()
+
+    if bearer and session is not None:
+        raw_saved = session.get("saved_past_routes_json")
+        saved_at = float(session.get("saved_past_routes_at") or 0.0)
+        existing_routes: List[Dict[str, Any]] = []
+        if isinstance(raw_saved, str) and raw_saved.strip():
+            try:
+                parsed = json.loads(raw_saved)
+                if isinstance(parsed, list):
+                    existing_routes = parsed
+            except Exception:
+                existing_routes = []
+
+        if existing_routes and not refresh and (now - saved_at) < SAVED_ROUTES_TTL_SECONDS:
+            return {
+                "routes": existing_routes[:limit],
+                "synced_at": datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat(timespec="seconds") if saved_at else None,
+                "max_saved": SAVED_ROUTES_MAX,
+                "from_cache": True,
+            }
+
+        _rate_limiter.check(
+            f"saved_routes:{_rate_key_for_user(bearer, request)}",
+            10,
+            3600,
+            "Hourly Garmin saved-routes sync limit reached. Try again shortly.",
+        )
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            fresh_routes = fetch_past_run_routes(
+                user_client,
+                limit=SAVED_ROUTES_MAX,
+                existing_routes=existing_routes,
+            )
+            rotated = _dump_client_tokens(user_client)
+            store = _get_session_store()
+            store.save_cached_field(
+                session_token=bearer,
+                field_name="saved_past_routes_json",
+                value=json.dumps(fresh_routes, ensure_ascii=False),
+                tokens_json_str=rotated,
+            )
+            store.save_cached_field(
+                session_token=bearer,
+                field_name="saved_past_routes_at",
+                value=now,
+            )
+            return {
+                "routes": fresh_routes[:limit],
+                "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+                "max_saved": SAVED_ROUTES_MAX,
+                "from_cache": False,
+            }
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed fetching past Garmin running routes")
+            if existing_routes:
+                return {
+                    "routes": existing_routes[:limit],
+                    "synced_at": datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat(timespec="seconds") if saved_at else None,
+                    "max_saved": SAVED_ROUTES_MAX,
+                    "from_cache": True,
+                }
+            raise HTTPException(status_code=502, detail=f"Could not sync past Garmin routes: {exc}") from exc
+
+    # Single-user local mode
+    if _cached_past_routes and not refresh and (now - float(_cached_past_routes.get("ts") or 0)) < SAVED_ROUTES_TTL_SECONDS:
+        return {
+            "routes": (_cached_past_routes.get("routes") or [])[:limit],
+            "synced_at": _cached_past_routes.get("synced_at"),
+            "max_saved": SAVED_ROUTES_MAX,
+            "from_cache": True,
+        }
+    client = _init_garmin_client()
+    existing = (_cached_past_routes or {}).get("routes") or []
+    fresh = fetch_past_run_routes(client, limit=SAVED_ROUTES_MAX, existing_routes=existing)
+    synced_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds")
+    _cached_past_routes = {"ts": now, "synced_at": synced_iso, "routes": fresh}
+    return {
+        "routes": fresh[:limit],
+        "synced_at": synced_iso,
+        "max_saved": SAVED_ROUTES_MAX,
+        "from_cache": False,
+    }
+
+
 @app.post("/api/routes/push-garmin")
 def route_push_garmin(
     req: PushRouteGarminRequest,
@@ -2100,7 +2207,12 @@ def route_push_garmin(
     if bearer and session is not None:
         try:
             user_client = _client_from_tokens_json(session["tokens_json"])
-            res = push_route_course_to_garmin(user_client, req.route_name.strip() or "Garmin Live Run", req.points)
+            res = push_route_course_to_garmin(
+                user_client,
+                req.route_name.strip() or "Garmin Live Run",
+                req.points,
+                activity_id=req.activity_id,
+            )
             rotated = _dump_client_tokens(user_client)
             if rotated and isinstance(session.get("cached_dashboard"), dict):
                 _get_session_store().update_tokens_and_cache(
@@ -2117,7 +2229,12 @@ def route_push_garmin(
             raise HTTPException(status_code=502, detail=f"Garmin course upload failed: {exc}") from exc
 
     client = _init_garmin_client()
-    return push_route_course_to_garmin(client, req.route_name.strip() or "Garmin Live Run", req.points)
+    return push_route_course_to_garmin(
+        client,
+        req.route_name.strip() or "Garmin Live Run",
+        req.points,
+        activity_id=req.activity_id,
+    )
 
 
 @app.post("/api/coach/push-workout")

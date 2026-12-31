@@ -44,8 +44,10 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Watch
@@ -95,6 +97,7 @@ import com.garmin.pixeldashboard.data.PlaceSearchItem
 import com.garmin.pixeldashboard.data.PlannedRoute
 import com.garmin.pixeldashboard.data.PushRouteGarminResponse
 import com.garmin.pixeldashboard.data.RoutePlanRequest
+import com.garmin.pixeldashboard.data.SavedRunRoute
 import com.garmin.pixeldashboard.widget.LocalAppColors
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -366,8 +369,44 @@ fun RoutePlannerDialog(
     var isPushingCourse by remember { mutableStateOf(false) }
     var pushedCourse by remember { mutableStateOf<PushRouteGarminResponse?>(null) }
 
+    // Saved Past Garmin Runs tab state (last 5 routes kept in memory)
+    var plannerTab by remember { mutableStateOf("plan") } // "plan" | "saved"
+    var savedRoutes by remember { mutableStateOf<List<SavedRunRoute>>(emptyList()) }
+    var selectedSavedIdx by remember { mutableIntStateOf(0) }
+    var isLoadingSaved by remember { mutableStateOf(false) }
+    var savedLoadedOnce by remember { mutableStateOf(false) }
+    var savedError by remember { mutableStateOf<String?>(null) }
+    var isPushingSaved by remember { mutableStateOf(false) }
+    var pushedSavedCourse by remember { mutableStateOf<PushRouteGarminResponse?>(null) }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mapReady by remember { mutableStateOf(false) }
+
+    val loadSavedRoutes: (Boolean) -> Unit = { forceRefresh ->
+        if (!isLoadingSaved) {
+            scope.launch {
+                isLoadingSaved = true
+                savedError = null
+                DashboardRepository.fetchSavedRunRoutes(context, refresh = forceRefresh).onSuccess { resp ->
+                    savedRoutes = resp.routes
+                    savedLoadedOnce = true
+                    if (selectedSavedIdx >= resp.routes.size) selectedSavedIdx = 0
+                    if (resp.routes.isEmpty()) {
+                        savedError = "No outdoor GPS running activities found in your Garmin Connect history yet."
+                    }
+                }.onFailure { ex ->
+                    savedError = ex.message ?: "Failed to load saved Garmin routes."
+                }
+                isLoadingSaved = false
+            }
+        }
+    }
+
+    LaunchedEffect(plannerTab) {
+        if (plannerTab == "saved" && !savedLoadedOnce && !isLoadingSaved) {
+            loadSavedRoutes(false)
+        }
+    }
 
     val applyLocationToStart: (Location) -> Unit = { loc ->
         startLat = loc.latitude
@@ -417,14 +456,43 @@ fun RoutePlannerDialog(
     }
 
     val activeRoute = routes.getOrNull(selectedRouteIdx)
+    val activeSavedRoute = savedRoutes.getOrNull(selectedSavedIdx)
 
-    LaunchedEffect(activeRoute?.id, mapReady) {
+    LaunchedEffect(plannerTab, activeRoute?.id, activeSavedRoute?.activityId, mapReady) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!mapReady) return@LaunchedEffect
-        if (activeRoute != null && activeRoute.points.size >= 2) {
-            val ptsJson = activeRoute.points.joinToString(",", "[", "]") { p -> "[${p[0]},${p[1]}]" }
-            val crossJson = activeRoute.crossingPoints.joinToString(",", "[", "]") { p -> "[${p[0]},${p[1]}]" }
-            wv.evaluateJavascript("window.drawRoute($ptsJson, $crossJson);", null)
+        if (plannerTab == "saved") {
+            if (activeSavedRoute != null && activeSavedRoute.points.size >= 2) {
+                val first = activeSavedRoute.points.first()
+                val last = activeSavedRoute.points.last()
+                val ptsJson = activeSavedRoute.points.joinToString(",", "[", "]") { p -> "[${p[0]},${p[1]}]" }
+                wv.evaluateJavascript(
+                    "window.setStartPin(${first[0]}, ${first[1]}, false);" +
+                        "window.setViaPin(null, null, false);" +
+                        "window.setEndPin(${last[0]}, ${last[1]}, false);" +
+                        "window.drawRoute($ptsJson, []);",
+                    null
+                )
+            }
+        } else {
+            wv.evaluateJavascript("window.setStartPin($startLat, $startLon, false);", null)
+            if (viaLat != null && viaLon != null) {
+                wv.evaluateJavascript("window.setViaPin($viaLat, $viaLon, false);", null)
+            } else {
+                wv.evaluateJavascript("window.setViaPin(null, null, false);", null)
+            }
+            if (endLat != null && endLon != null) {
+                wv.evaluateJavascript("window.setEndPin($endLat, $endLon, false);", null)
+            } else {
+                wv.evaluateJavascript("window.setEndPin(null, null, false);", null)
+            }
+            if (activeRoute != null && activeRoute.points.size >= 2) {
+                val ptsJson = activeRoute.points.joinToString(",", "[", "]") { p -> "[${p[0]},${p[1]}]" }
+                val crossJson = activeRoute.crossingPoints.joinToString(",", "[", "]") { p -> "[${p[0]},${p[1]}]" }
+                wv.evaluateJavascript("window.drawRoute($ptsJson, $crossJson);", null)
+            } else {
+                wv.evaluateJavascript("window.drawRoute([], []);", null)
+            }
         }
     }
 
@@ -544,6 +612,58 @@ fun RoutePlannerDialog(
                 }
             }
 
+            // Segmented Switcher: Plan New Route vs Saved Past Garmin Runs (5)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.bgTile)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "plan" to "Plan New Route",
+                    "saved" to if (savedRoutes.isNotEmpty()) "Saved Runs (${savedRoutes.size})" else "Saved Runs (5)"
+                ).forEach { (tabKey, label) ->
+                    val selected = plannerTab == tabKey
+                    Card(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { plannerTab = tabKey },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) palette.aiBg else palette.bgCard
+                        ),
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) palette.cyan else palette.trackBg
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (tabKey == "plan") Icons.Rounded.Route else Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = if (selected) palette.cyan else palette.textMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = label,
+                                color = if (selected) palette.cyan else palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
             // Interactive Bundled Leaflet OpenStreetMap
             Box(
                 modifier = Modifier
@@ -572,6 +692,7 @@ fun RoutePlannerDialog(
                             }
                             addJavascriptInterface(
                                 MapJsBridge { lat, lon ->
+                                    if (plannerTab != "plan") return@MapJsBridge
                                     val coordStr = "Pinned (${String.format("%.4f", lat)}, ${String.format("%.4f", lon)})"
                                     when (activePoint) {
                                         "via" -> {
@@ -636,6 +757,234 @@ fun RoutePlannerDialog(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (plannerTab == "saved") {
+                    // Header + Sync Last 5 Runs button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PAST GARMIN RUN ROUTES",
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Last 5 outdoor GPS runs saved in memory — tap one to preview & send to watch",
+                                color = palette.textMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { loadSavedRoutes(true) },
+                            enabled = !isLoadingSaved,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.cyan)
+                        ) {
+                            if (isLoadingSaved) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Sync past runs", tint = palette.cyan, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sync", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (isLoadingSaved && savedRoutes.isEmpty()) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.cyan)
+                                Spacer(Modifier.width(10.dp))
+                                Text("Syncing your last 5 GPS runs from Garmin Connect...", color = palette.textSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (!savedError.isNullOrBlank()) {
+                        Text(savedError!!, color = palette.coral, fontSize = 12.sp)
+                    }
+
+                    if (savedRoutes.isNotEmpty()) {
+                        // Selectable list of the 5 saved past runs
+                        savedRoutes.forEachIndexed { idx, item ->
+                            val isSelected = idx == selectedSavedIdx
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedSavedIdx = idx
+                                        pushedSavedCourse = null
+                                        savedError = null
+                                    },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) palette.aiBg else palette.bgTile
+                                ),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) palette.cyan else palette.trackBg
+                                ),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = item.name,
+                                                color = palette.textPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    item.date.takeIf { it.isNotBlank() },
+                                                    item.locationName.takeIf { it.isNotBlank() }
+                                                ).joinToString(" · "),
+                                                color = palette.textMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isSelected) palette.cyan.copy(alpha = 0.2f) else palette.bgPill)
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${item.distanceKm} km",
+                                                color = if (isSelected) palette.cyan else palette.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        RouteStatChip("TIME", "${item.durationMin}m", palette.cyan, Modifier.weight(1f))
+                                        RouteStatChip("PACE", item.avgPaceDisplay ?: "--", palette.emerald, Modifier.weight(1f))
+                                        RouteStatChip("ELEV", "+${item.elevationGainM}m", palette.amber, Modifier.weight(1f))
+                                        RouteStatChip("AVG HR", item.avgHr?.toString() ?: "--", palette.coral, Modifier.weight(1f))
+                                    }
+
+                                    if (isSelected) {
+                                        HorizontalDivider(color = palette.trackBg)
+                                        if (pushedSavedCourse != null && pushedSavedCourse?.status == "ok") {
+                                            val devSuffix = if (pushedSavedCourse?.queuedToWatch == true) {
+                                                " — queued to ${pushedSavedCourse?.deviceName ?: "your watch"}! (Open ↗)"
+                                            } else {
+                                                " — saved to Garmin Courses! Sync watch (Open ↗)"
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(palette.emerald.copy(alpha = 0.15f))
+                                                    .clickable { pushedSavedCourse?.garminUrl?.let { onOpenGarminUrl(it) } }
+                                                    .padding(11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Sent to Garmin$devSuffix",
+                                                    color = palette.emerald,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        isPushingSaved = true
+                                                        savedError = null
+                                                        val cname = "${item.name} (${item.distanceKm}km)"
+                                                        DashboardRepository.pushRouteToGarmin(
+                                                            context = context,
+                                                            routeName = cname,
+                                                            points = item.points,
+                                                            activityId = item.activityId
+                                                        )
+                                                            .onSuccess { pushedSavedCourse = it }
+                                                            .onFailure { savedError = it.message ?: "Failed sending route to Garmin watch" }
+                                                        isPushingSaved = false
+                                                    }
+                                                },
+                                                enabled = !isPushingSaved,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.emerald)
+                                            ) {
+                                                if (isPushingSaved) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Sending Route to Garmin Watch...", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                                } else {
+                                                    Icon(Icons.Rounded.Watch, contentDescription = null, tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Send Route to Garmin Watch", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { onOpenMapsUrl(item.googleMapsUrl) },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Google Maps", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            if (item.garminActivityUrl.isNotBlank()) {
+                                                OutlinedButton(
+                                                    onClick = { onOpenGarminUrl(item.garminActivityUrl) },
+                                                    modifier = Modifier.weight(1f),
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Garmin Run", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(18.dp))
+                } else {
                 // Dedicated Start From My Location Button
                 OutlinedButton(
                     onClick = triggerUseMyLocation,
@@ -1018,8 +1367,13 @@ fun RoutePlannerDialog(
                                 ) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
+                                    val devSuffix = if (pushedCourse?.queuedToWatch == true) {
+                                        " — queued to ${pushedCourse?.deviceName ?: "your watch"}! (Open ↗)"
+                                    } else {
+                                        " — saved to Garmin Courses! Sync watch (Open ↗)"
+                                    }
                                     Text(
-                                        text = "Course uploaded to Garmin Connect — sync your watch! (Open ↗)",
+                                        text = "Course uploaded$devSuffix",
                                         color = palette.emerald,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -1069,6 +1423,7 @@ fun RoutePlannerDialog(
                 }
 
                 Spacer(Modifier.height(18.dp))
+                }
             }
         }
     }
