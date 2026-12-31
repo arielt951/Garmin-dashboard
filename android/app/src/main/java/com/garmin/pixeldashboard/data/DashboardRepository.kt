@@ -499,4 +499,83 @@ object DashboardRepository {
             }
         }
     }
+
+    suspend fun searchPlaces(
+        context: Context,
+        query: String
+    ): Result<List<PlaceSearchItem>> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val req = Request.Builder()
+            .url("$baseUrl/api/routes/search?q=$encoded")
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("Search failed (HTTP ${resp.code})")
+                DashboardStore.json.decodeFromString<PlaceSearchResponse>(body).results
+            }
+        }
+    }
+
+    suspend fun planRunningRoutes(
+        context: Context,
+        planReq: RoutePlanRequest
+    ): Result<RoutePlanResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val payload = DashboardStore.json.encodeToString(planReq)
+        val req = Request.Builder()
+            .url("$baseUrl/api/routes/plan")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<RoutePlanResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Route optimization failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected route response.")
+            }
+        }
+    }
+
+    suspend fun pushRouteToGarmin(
+        context: Context,
+        routeName: String,
+        points: List<List<Double>>
+    ): Result<PushRouteGarminResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val payload = DashboardStore.json.encodeToString(
+            PushRouteGarminRequest(routeName = routeName, points = points)
+        )
+        val req = Request.Builder()
+            .url("$baseUrl/api/routes/push-garmin")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<PushRouteGarminResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Course upload failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected Garmin course response.")
+            }
+        }
+    }
 }

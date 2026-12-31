@@ -831,3 +831,82 @@ data class StrengthSetsUpdateResponse(
     @SerialName("last_strength") val lastStrength: LastStrengthData? = null,
     val detail: String? = null
 )
+
+// ---------------------------------------------------------------------------
+// Running Route Planner Models
+// ---------------------------------------------------------------------------
+
+@Serializable
+data class PlaceSearchItem(
+    val name: String = "",
+    @SerialName("full_name") val fullName: String = "",
+    val lat: Double = 0.0,
+    val lon: Double = 0.0
+)
+
+@Serializable
+data class PlaceSearchResponse(
+    val results: List<PlaceSearchItem> = emptyList()
+)
+
+@Serializable
+data class RoutePlanRequest(
+    @SerialName("start_lat") val startLat: Double,
+    @SerialName("start_lon") val startLon: Double,
+    @SerialName("distance_km") val distanceKm: Double = 8.0,
+    val mode: String = "round_trip",
+    @SerialName("prefer_beach") val preferBeach: Boolean = true,
+    @SerialName("avoid_crossings") val avoidCrossings: Boolean = true,
+    @SerialName("end_lat") val endLat: Double? = null,
+    @SerialName("end_lon") val endLon: Double? = null
+)
+
+@Serializable
+data class RouteStartCoord(
+    val lat: Double = 0.0,
+    val lon: Double = 0.0
+)
+
+@Serializable
+data class PlannedRoute(
+    val id: String = "",
+    val name: String = "Running Route",
+    val kind: String = "Loop",
+    @SerialName("distance_km") val distanceKm: Double = 0.0,
+    @SerialName("estimated_duration_min") val estimatedDurationMin: Int = 0,
+    @SerialName("road_crossings") val roadCrossings: Int = 0,
+    @SerialName("major_crossings") val majorCrossings: Int = 0,
+    @SerialName("minor_crossings") val minorCrossings: Int = 0,
+    @SerialName("beach_percent") val beachPercent: Int = 0,
+    @SerialName("car_free_percent") val carFreePercent: Int = 0,
+    val score: Int = 0,
+    val summary: String = "",
+    val points: List<List<Double>> = emptyList(),
+    @SerialName("crossing_points") val crossingPoints: List<List<Double>> = emptyList(),
+    @SerialName("google_maps_url") val googleMapsUrl: String = ""
+)
+
+@Serializable
+data class RoutePlanResponse(
+    val mode: String = "round_trip",
+    @SerialName("target_distance_km") val targetDistanceKm: Double = 8.0,
+    val start: RouteStartCoord = RouteStartCoord(),
+    @SerialName("has_beach_nearby") val hasBeachNearby: Boolean = false,
+    val routes: List<PlannedRoute> = emptyList(),
+    val detail: String? = null
+)
+
+@Serializable
+data class PushRouteGarminRequest(
+    @SerialName("route_name") val routeName: String,
+    val points: List<List<Double>>
+)
+
+@Serializable
+data class PushRouteGarminResponse(
+    val status: String = "",
+    @SerialName("course_id") val courseId: Long? = null,
+    @SerialName("course_name") val courseName: String = "",
+    @SerialName("garmin_url") val garminUrl: String? = null,
+    val detail: String? = null
+)

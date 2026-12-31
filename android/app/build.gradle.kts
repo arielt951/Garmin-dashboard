@@ -24,8 +24,8 @@ android {
         applicationId = "com.garmin.pixeldashboard"
         minSdk = 31
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2.1"
+        versionCode = 5
+        versionName = "2.3.0"
 
         buildConfigField("String", "DEFAULT_BACKEND_URL", "\"$defaultBackendUrl\"")
 

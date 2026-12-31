@@ -28,6 +28,7 @@ No coding, no computer, and no server setup required:
   - **Next Run Time & Refinement Prompt:** Suggests your ideal next run window and includes a prompt bar to tweak any suggested workout in place.
   - **Live Workout Runner:** Run today's strength session directly inside the app with live set checkoffs, editable kg/reps, and an auto-starting **Rest Countdown Timer** with haptic buzz.
   - **Send to Garmin Watch:** 1-tap upload & calendar scheduling to **Garmin Connect** for both Run (with pace/HR zone targets) and Strength (Garmin-verified exercise blocks) workouts.
+- **🗺️ Running Route Planner (Beach & Least-Crossings Optimizer):** Tap the Map icon in the top bar (or inside the **Coach** Run card) to plan a **Round Trip** or **One-Way** route from your current GPS, address search, or map tap — optimizing for **beachfront/waterfront promenades**, **car-free paths**, and **minimum road crossings**, with 1-tap **Send Course to Garmin Watch (GPX)** and **Open in Google Maps**.
 - **🏋️ Strength Progression & Quick Set Editor:** Charts lift max-weight & volume progression across `60D / 12M` and lets you fix misdetected watch exercises, reps, or weights directly back into Garmin Connect.
 - **✦ AI Coach Summary:** Instant **RUN (`GO / EASY / REST`)** & **LIFT (`GO / LIGHT / REST`)** verdicts + a live 2-sentence summary grounded in your recovery, ACWR, Body Battery, and recent workouts.
 - **Tap Readiness ring or AI Coach** → Readiness score, contributing factor % bars (Recovery, ACWR, Sleep, HRV, Stress), and overnight Sleep/HRV details.

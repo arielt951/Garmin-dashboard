@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Watch
@@ -91,6 +92,7 @@ fun CoachTabContent(
     onEditGoal: () -> Unit,
     onPushWorkout: (String) -> Unit,
     onStartLiveStrength: (SuggestedStrengthWorkout) -> Unit,
+    onOpenRoutePlanner: (Double) -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
@@ -369,6 +371,7 @@ fun CoachTabContent(
             isPushing = pushingType == "run",
             pushedResult = pushedRun,
             onPushToGarmin = { onPushWorkout("run") },
+            onPlanRoute = { onOpenRoutePlanner(coachPlan.runWorkout.estimatedDistanceKm.coerceIn(2.0, 25.0)) },
             onOpenGarminUrl = onOpenGarminUrl
         )
     } else {
@@ -566,6 +569,7 @@ private fun SuggestedRunCard(
     isPushing: Boolean,
     pushedResult: PushWorkoutResponse?,
     onPushToGarmin: () -> Unit,
+    onPlanRoute: () -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
@@ -695,6 +699,27 @@ private fun SuggestedRunCard(
                         lineHeight = 17.sp
                     )
                 }
+            }
+
+            OutlinedButton(
+                onClick = onPlanRoute,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.5.dp, palette.emerald)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Route,
+                    contentDescription = null,
+                    tint = palette.emerald,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Plan Beach & Low-Crossing Route (${String.format("%.1f", workout.estimatedDistanceKm)} km)",
+                    color = palette.emerald,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
             }
 
             val pushLabel = workout.nextRunDate?.takeIf { it.isNotBlank() }?.let { d ->

@@ -19,6 +19,12 @@
 -keep class com.garmin.pixeldashboard.widget.** { *; }
 -keep class com.garmin.pixeldashboard.worker.** { *; }
 
+# Keep WebView JavascriptInterface methods
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**

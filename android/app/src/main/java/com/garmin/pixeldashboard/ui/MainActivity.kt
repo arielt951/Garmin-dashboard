@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -188,6 +189,7 @@ private fun GarminDashboardApp(
     var pushedRun by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var pushedStrength by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var liveStrengthWorkout by remember { mutableStateOf<SuggestedStrengthWorkout?>(null) }
+    var routePlannerDistanceKm by remember { mutableStateOf<Double?>(null) }
 
     var selectedTrendsRange by remember { mutableStateOf("7d") }
     var trendsByRange by remember { mutableStateOf<Map<String, TrendsReport>>(emptyMap()) }
@@ -328,6 +330,23 @@ private fun GarminDashboardApp(
             context.startActivity(viewIntent)
         }.onFailure {
             statusNote = "Could not open Garmin Connect: ${it.message}"
+        }
+    }
+
+    val openMapsUrl: (String) -> Unit = { url ->
+        runCatching {
+            val parsed = Uri.parse(url.trim())
+            val validMapsHost = parsed.scheme.equals("https", ignoreCase = true) &&
+                (parsed.host.equals("www.google.com", ignoreCase = true) ||
+                    parsed.host.equals("maps.google.com", ignoreCase = true) ||
+                    parsed.host.equals("google.com", ignoreCase = true))
+            require(validMapsHost) { "Blocked non-Google Maps URL." }
+            val viewIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        }.onFailure {
+            statusNote = "Could not open Google Maps: ${it.message}"
         }
     }
 
@@ -555,6 +574,7 @@ private fun GarminDashboardApp(
             showEditSetsSheet = true
         },
         onStartLiveStrength = { workout -> liveStrengthWorkout = workout },
+        onOpenRoutePlanner = { km -> routePlannerDistanceKm = km },
         onOpenSettings = { showSettingsSheet = true },
         onManualRefresh = {
             when (selectedTab) {
@@ -579,6 +599,15 @@ private fun GarminDashboardApp(
                 liveStrengthWorkout = null
                 if (!msg.isNullOrBlank()) statusNote = msg
             }
+        )
+    }
+
+    routePlannerDistanceKm?.let { initKm ->
+        RoutePlannerDialog(
+            initialDistanceKm = initKm,
+            onOpenGarminUrl = openGarminUrl,
+            onOpenMapsUrl = openMapsUrl,
+            onDismiss = { routePlannerDistanceKm = null }
         )
     }
 
@@ -671,6 +700,7 @@ fun DashboardScaffold(
     onRefreshProgression: () -> Unit,
     onEditLastStrengthSets: () -> Unit,
     onStartLiveStrength: (SuggestedStrengthWorkout) -> Unit,
+    onOpenRoutePlanner: (Double) -> Unit,
     onOpenSettings: () -> Unit,
     onManualRefresh: () -> Unit,
     onRefreshCoach: (Boolean) -> Unit,
@@ -708,6 +738,24 @@ fun DashboardScaffold(
                         fontSize = 12.sp
                     )
                 }
+                IconButton(
+                    onClick = {
+                        val km = coachPlan?.runWorkout?.estimatedDistanceKm?.takeIf { it >= 2.0 } ?: 8.0
+                        onOpenRoutePlanner(km)
+                    },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(palette.bgTile)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Map,
+                        contentDescription = "Running Route Planner",
+                        tint = palette.emerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 val activeBusy = when (selectedTab) {
                     1 -> isLoadingTrends
                     2 -> isLoadingCoach
@@ -866,6 +914,7 @@ fun DashboardScaffold(
                         onEditGoal = onEditGoal,
                         onPushWorkout = onPushWorkout,
                         onStartLiveStrength = onStartLiveStrength,
+                        onOpenRoutePlanner = onOpenRoutePlanner,
                         onOpenGarminUrl = onOpenGarminUrl
                     )
                     3 -> WorkoutsTabContent(
@@ -1677,6 +1726,7 @@ fun DashboardScreenPreview() {
             onRefreshProgression = {},
             onEditLastStrengthSets = {},
             onStartLiveStrength = {},
+            onOpenRoutePlanner = {},
             onOpenSettings = {},
             onManualRefresh = {},
             onRefreshCoach = {},

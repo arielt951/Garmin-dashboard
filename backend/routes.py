@@ -1,0 +1,774 @@
+import heapq
+import logging
+import math
+import tempfile
+import threading
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+from xml.sax.saxutils import escape as xml_escape
+
+import requests
+from garminconnect import Garmin
+
+logger = logging.getLogger("garmin-dashboard.routes")
+
+OVERPASS_MIRRORS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+)
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+USER_AGENT = "GarminLiveDashboard/2.3 (hybrid-athlete-route-planner)"
+
+CAR_FREE_HIGHWAYS = {"footway", "path", "cycleway", "pedestrian", "track", "steps", "bridleway"}
+QUIET_HIGHWAYS = {"living_street", "residential", "unclassified", "service"}
+MAJOR_HIGHWAYS = {"tertiary", "tertiary_link", "secondary", "secondary_link", "primary", "primary_link"}
+ALL_RUNNABLE_HIGHWAYS = CAR_FREE_HIGHWAYS | QUIET_HIGHWAYS | MAJOR_HIGHWAYS
+
+# Cached OSM graphs keyed by (lat_bucket, lon_bucket, radius_bucket) -> (ts, graph_dict)
+_graph_cache_lock = threading.Lock()
+_graph_cache: Dict[Tuple[int, int, int], Tuple[float, Dict[str, Any]]] = {}
+_GRAPH_CACHE_TTL = 21600  # 6 hours
+
+
+def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def search_places(query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    """Geocode a starting point or destination via OpenStreetMap Nominatim (free, no key)."""
+    q = (query or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        resp = requests.get(
+            NOMINATIM_URL,
+            params={"q": q, "format": "json", "limit": min(8, max(1, limit)), "addressdetails": 1},
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "en"},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logger.warning("Nominatim returned %s", resp.status_code)
+            return []
+        out: List[Dict[str, Any]] = []
+        for item in resp.json() or []:
+            try:
+                lat = float(item["lat"])
+                lon = float(item["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            display = str(item.get("display_name") or "").strip()
+            short = ", ".join(p.strip() for p in display.split(",")[:3])
+            out.append(
+                {
+                    "name": short or display,
+                    "full_name": display,
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                }
+            )
+        return out
+    except Exception as exc:
+        logger.warning("Place search failed: %s", exc)
+        return []
+
+
+def _query_overpass(query: str) -> Dict[str, Any]:
+    last_err: Optional[Exception] = None
+    for mirror in OVERPASS_MIRRORS:
+        try:
+            resp = requests.post(
+                mirror,
+                data={"data": query},
+                headers={"User-Agent": USER_AGENT},
+                timeout=35,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, dict) and "elements" in data:
+                    return data
+            logger.warning("Overpass %s returned %s", mirror, resp.status_code)
+        except Exception as exc:
+            last_err = exc
+            logger.warning("Overpass %s failed: %s", mirror, exc)
+    raise RuntimeError(f"Could not fetch OpenStreetMap running network: {last_err or 'all mirrors busy'}")
+
+
+def _grid_cell(lat: float, lon: float, step: float = 0.0025) -> Tuple[int, int]:
+    """~270m spatial grid bucket."""
+    return (int(math.floor(lat / step)), int(math.floor(lon / step)))
+
+
+def _near_grid(lat: float, lon: float, grid: Set[Tuple[int, int]], step: float = 0.0025) -> bool:
+    cx, cy = _grid_cell(lat, lon, step)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if (cx + dx, cy + dy) in grid:
+                return True
+    return False
+
+
+def _fetch_osm_running_graph(center_lat: float, center_lon: float, radius_m: int) -> Dict[str, Any]:
+    """Download & build a weighted runner graph around (center_lat, center_lon) from OSM."""
+    radius_m = max(1200, min(9500, int(radius_m)))
+    rad_bucket = int(math.ceil(radius_m / 1500.0) * 1500)
+    cache_key = (int(round(center_lat * 50)), int(round(center_lon * 50)), rad_bucket)
+
+    now = time.time()
+    with _graph_cache_lock:
+        cached = _graph_cache.get(cache_key)
+        if cached and (now - cached[0]) < _GRAPH_CACHE_TTL:
+            return cached[1]
+
+    # Single compact Overpass query for runnable paths, crossings/signals, beaches/coastlines, rivers, and parks
+    ql = f"""
+    [out:json][timeout:30];
+    (
+      way["highway"~"^(footway|path|cycleway|pedestrian|track|living_street|residential|unclassified|tertiary|secondary|primary)$"]["foot"!="no"]["access"!~"^(private|no)$"](around:{rad_bucket},{center_lat},{center_lon});
+      node["highway"~"^(crossing|traffic_signals)$"](around:{rad_bucket},{center_lat},{center_lon});
+      way["natural"~"^(coastline|beach)$"](around:{rad_bucket + 600},{center_lat},{center_lon});
+      way["waterway"~"^(river|canal)$"](around:{rad_bucket + 400},{center_lat},{center_lon});
+      way["leisure"~"^(park|nature_reserve|garden)$"](around:{rad_bucket + 300},{center_lat},{center_lon});
+    );
+    (._;>;);
+    out body;
+    """
+    raw = _query_overpass(ql)
+    elements = raw.get("elements") or []
+
+    nodes: Dict[int, Tuple[float, float]] = {}
+    explicit_signals: Set[int] = set()
+    explicit_crossings: Set[int] = set()
+    runnable_ways: List[Dict[str, Any]] = []
+    beach_grid: Set[Tuple[int, int]] = set()
+    scenic_grid: Set[Tuple[int, int]] = set()
+
+    for el in elements:
+        etype = el.get("type")
+        if etype == "node":
+            nid = el["id"]
+            nodes[nid] = (float(el["lat"]), float(el["lon"]))
+            tags = el.get("tags") or {}
+            hw = tags.get("highway")
+            if hw == "traffic_signals":
+                explicit_signals.add(nid)
+            elif hw == "crossing":
+                explicit_crossings.add(nid)
+        elif etype == "way":
+            tags = el.get("tags") or {}
+            nds = el.get("nodes") or []
+            if len(nds) < 2:
+                continue
+            hw = tags.get("highway")
+            if hw in ALL_RUNNABLE_HIGHWAYS:
+                runnable_ways.append(el)
+            nat = tags.get("natural")
+            if nat in ("coastline", "beach"):
+                el["_is_beach_feature"] = True
+                runnable_ways.append(el) if False else None
+            elif tags.get("waterway") in ("river", "canal") or tags.get("leisure") in ("park", "nature_reserve", "garden"):
+                el["_is_scenic_feature"] = True
+
+    # Populate beach & scenic spatial grids (~270m resolution)
+    for el in elements:
+        if el.get("type") != "way":
+            continue
+        tags = el.get("tags") or {}
+        nat = tags.get("natural")
+        is_beach_feat = nat in ("coastline", "beach")
+        is_scenic_feat = (
+            tags.get("waterway") in ("river", "canal")
+            or tags.get("leisure") in ("park", "nature_reserve", "garden")
+        )
+        if not (is_beach_feat or is_scenic_feat):
+            continue
+        for nid in el.get("nodes") or []:
+            coord = nodes.get(nid)
+            if not coord:
+                continue
+            cell = _grid_cell(coord[0], coord[1], 0.0025)
+            if is_beach_feat:
+                beach_grid.add(cell)
+            else:
+                scenic_grid.add(cell)
+
+    # Track road classes touching each node to detect road crossings accurately
+    node_road_classes: Dict[int, Set[str]] = defaultdict(set)
+    for way in runnable_ways:
+        hw = (way.get("tags") or {}).get("highway", "")
+        if hw in CAR_FREE_HIGHWAYS:
+            rcls = "car_free"
+        elif hw in MAJOR_HIGHWAYS:
+            rcls = "major"
+        else:
+            rcls = "quiet"
+        for nid in way.get("nodes") or []:
+            node_road_classes[nid].add(rcls)
+
+    major_crossing_nodes: Set[int] = set(explicit_signals)
+    minor_crossing_nodes: Set[int] = set(explicit_crossings) - major_crossing_nodes
+
+    for nid, classes in node_road_classes.items():
+        if "major" in classes and ("car_free" in classes or "quiet" in classes):
+            major_crossing_nodes.add(nid)
+            minor_crossing_nodes.discard(nid)
+        elif "car_free" in classes and "quiet" in classes:
+            if nid not in major_crossing_nodes:
+                minor_crossing_nodes.add(nid)
+
+    # Build adjacency list: adj[u] = [(v, dist_m, flags_int), ...]
+    # flags bitmask: 1=beach, 2=scenic/park, 4=car_free, 8=major_road, 16=quiet_road
+    adj: Dict[int, List[Tuple[int, float, int]]] = defaultdict(list)
+    active_nodes: Dict[int, Tuple[float, float]] = {}
+
+    for way in runnable_ways:
+        tags = way.get("tags") or {}
+        hw = tags.get("highway", "")
+        name_low = (tags.get("name") or tags.get("name:en") or "").lower()
+        is_promenade_name = any(
+            kw in name_low for kw in ("beach", "promenade", "tayelet", "boardwalk", "coast", "marina", "sea", "טיילת", "חוף")
+        )
+        base_flags = 0
+        if hw in CAR_FREE_HIGHWAYS:
+            base_flags |= 4
+        elif hw in MAJOR_HIGHWAYS:
+            base_flags |= 8
+        else:
+            base_flags |= 16
+
+        nds = way.get("nodes") or []
+        for i in range(len(nds) - 1):
+            u, v = nds[i], nds[i + 1]
+            cu, cv = nodes.get(u), nodes.get(v)
+            if not cu or not cv or u == v:
+                continue
+            d_m = haversine_m(cu[0], cu[1], cv[0], cv[1])
+            if d_m < 0.5 or d_m > 1200:
+                continue
+            mid_lat = (cu[0] + cv[0]) * 0.5
+            mid_lon = (cu[1] + cv[1]) * 0.5
+            flags = base_flags
+            if is_promenade_name or _near_grid(mid_lat, mid_lon, beach_grid, 0.0025):
+                flags |= 1
+            if _near_grid(mid_lat, mid_lon, scenic_grid, 0.0025):
+                flags |= 2
+
+            adj[u].append((v, d_m, flags))
+            adj[v].append((u, d_m, flags))
+            active_nodes[u] = cu
+            active_nodes[v] = cv
+
+    graph = {
+        "nodes": active_nodes,
+        "adj": dict(adj),
+        "major_crossings": major_crossing_nodes,
+        "minor_crossings": minor_crossing_nodes,
+        "has_beach": bool(beach_grid),
+    }
+
+    with _graph_cache_lock:
+        if len(_graph_cache) > 12:
+            oldest = min(_graph_cache.items(), key=lambda kv: kv[1][0])[0]
+            _graph_cache.pop(oldest, None)
+        _graph_cache[cache_key] = (now, graph)
+
+    logger.info(
+        "Built OSM running graph: %d nodes, beach=%s, major_crossings=%d",
+        len(active_nodes),
+        bool(beach_grid),
+        len(major_crossing_nodes),
+    )
+    return graph
+
+
+def _snap_nearest_node(graph: Dict[str, Any], lat: float, lon: float) -> Optional[int]:
+    best_id = None
+    best_d = 1e12
+    for nid, (nlat, nlon) in graph["nodes"].items():
+        if abs(nlat - lat) > 0.02 or abs(nlon - lon) > 0.02:
+            continue
+        d = haversine_m(lat, lon, nlat, nlon)
+        if d < best_d:
+            best_d = d
+            best_id = nid
+    return best_id
+
+
+def _edge_weight(
+    dist_m: float,
+    flags: int,
+    dest_node: int,
+    major_crossings: Set[int],
+    minor_crossings: Set[int],
+    prefer_beach: bool,
+    avoid_crossings: bool,
+    penalized_edges: Optional[Set[Tuple[int, int]]] = None,
+    edge_pair: Optional[Tuple[int, int]] = None,
+) -> float:
+    is_beach = bool(flags & 1)
+    is_scenic = bool(flags & 2)
+    is_car_free = bool(flags & 4)
+    is_major = bool(flags & 8)
+
+    mult = 1.0
+    if prefer_beach and is_beach:
+        mult = 0.36 if is_car_free else 0.55
+    elif is_scenic and is_car_free:
+        mult = 0.58
+    elif is_car_free:
+        mult = 0.72
+    elif is_major:
+        mult = 2.6 if avoid_crossings else 1.5
+    else:
+        mult = 1.15
+
+    # Penalize reused edges on loop return legs so we create nice loops instead of retracing busy streets
+    if penalized_edges and edge_pair and edge_pair in penalized_edges:
+        mult *= 1.45 if (prefer_beach and is_beach) else 3.2
+
+    crossing_pen = 0.0
+    if avoid_crossings:
+        if dest_node in major_crossings:
+            crossing_pen = 220.0
+        elif dest_node in minor_crossings:
+            crossing_pen = 75.0
+
+    return dist_m * mult + crossing_pen
+
+
+def _dijkstra_tree(
+    graph: Dict[str, Any],
+    start_node: int,
+    max_actual_dist_m: float,
+    prefer_beach: bool,
+    avoid_crossings: bool,
+    target_node: Optional[int] = None,
+    penalized_edges: Optional[Set[Tuple[int, int]]] = None,
+) -> Tuple[Dict[int, float], Dict[int, float], Dict[int, int]]:
+    """Run runner-weighted Dijkstra, returning (cost_map, actual_dist_map, parent_map)."""
+    adj = graph["adj"]
+    maj = graph["major_crossings"]
+    minc = graph["minor_crossings"]
+
+    best_cost: Dict[int, float] = {start_node: 0.0}
+    actual_dist: Dict[int, float] = {start_node: 0.0}
+    parent: Dict[int, int] = {}
+    pq: List[Tuple[float, float, int]] = [(0.0, 0.0, start_node)]
+
+    while pq:
+        cost, adist, u = heapq.heappop(pq)
+        if cost > best_cost.get(u, 1e18):
+            continue
+        if target_node is not None and u == target_node:
+            break
+        if adist > max_actual_dist_m:
+            continue
+        for v, d_m, flags in adj.get(u, ()):
+            new_adist = adist + d_m
+            if new_adist > max_actual_dist_m * 1.15:
+                continue
+            pair = (u, v) if u < v else (v, u)
+            w = _edge_weight(
+                d_m, flags, v, maj, minc, prefer_beach, avoid_crossings, penalized_edges, pair
+            )
+            nc = cost + w
+            if nc < best_cost.get(v, 1e18):
+                best_cost[v] = nc
+                actual_dist[v] = new_adist
+                parent[v] = u
+                heapq.heappush(pq, (nc, new_adist, v))
+
+    return best_cost, actual_dist, parent
+
+
+def _reconstruct_path(parent: Dict[int, int], start_node: int, end_node: int) -> List[int]:
+    if end_node != start_node and end_node not in parent:
+        return []
+    path = [end_node]
+    cur = end_node
+    guard = 0
+    while cur != start_node and guard < 20000:
+        cur = parent.get(cur)
+        if cur is None:
+            return []
+        path.append(cur)
+        guard += 1
+    path.reverse()
+    return path
+
+
+def _evaluate_route(
+    graph: Dict[str, Any],
+    node_path: List[int],
+    target_m: float,
+    prefer_beach: bool,
+    avoid_crossings: bool,
+    route_kind: str,
+) -> Dict[str, Any]:
+    """Compute exact distance, beach %, car-free %, road crossings, score, and map coordinates."""
+    adj = graph["adj"]
+    nodes = graph["nodes"]
+    maj = graph["major_crossings"]
+    minc = graph["minor_crossings"]
+
+    # Fast lookup for edge (u, v) -> (dist, flags)
+    total_m = 0.0
+    beach_m = 0.0
+    scenic_m = 0.0
+    car_free_m = 0.0
+    major_x = 0
+    minor_x = 0
+    crossing_coords: List[List[float]] = []
+
+    # Avoid counting consecutive crossing nodes within 30m of each other as multiple separate intersections
+    last_crossing_coord: Optional[Tuple[float, float]] = None
+
+    for i in range(len(node_path) - 1):
+        u, v = node_path[i], node_path[i + 1]
+        d_m = 0.0
+        flags = 0
+        for nb, ed, ef in adj.get(u, ()):
+            if nb == v:
+                d_m = ed
+                flags = ef
+                break
+        if d_m <= 0:
+            cu, cv = nodes[u], nodes[v]
+            d_m = haversine_m(cu[0], cu[1], cv[0], cv[1])
+        total_m += d_m
+        if flags & 1:
+            beach_m += d_m
+        if flags & 2:
+            scenic_m += d_m
+        if flags & 4:
+            car_free_m += d_m
+
+        if i > 0 and (v in maj or v in minc):
+            cv = nodes[v]
+            if last_crossing_coord is None or haversine_m(last_crossing_coord[0], last_crossing_coord[1], cv[0], cv[1]) > 35.0:
+                if v in maj:
+                    major_x += 1
+                else:
+                    minor_x += 1
+                crossing_coords.append([round(cv[0], 6), round(cv[1], 6)])
+                last_crossing_coord = cv
+
+    dist_km = round(total_m / 1000.0, 2)
+    beach_pct = int(round(100.0 * beach_m / max(1.0, total_m)))
+    scenic_pct = int(round(100.0 * max(beach_m, scenic_m) / max(1.0, total_m)))
+    car_free_pct = int(round(100.0 * car_free_m / max(1.0, total_m)))
+    total_crossings = major_x + minor_x
+    crossings_per_km = total_crossings / max(0.5, dist_km)
+    dist_err_frac = abs(total_m - target_m) / max(500.0, target_m)
+
+    # 0-100 runner quality score
+    score = 52.0
+    if prefer_beach:
+        score += beach_pct * 0.36
+    score += car_free_pct * 0.22
+    score += (scenic_pct - beach_pct) * 0.08 if scenic_pct > beach_pct else 0.0
+    if avoid_crossings:
+        score -= (major_x * 4.5 + minor_x * 1.8) / max(1.0, dist_km / 5.0)
+    else:
+        score -= crossings_per_km * 1.5
+    score -= dist_err_frac * 45.0
+    score_int = int(max(15, min(99, round(score))))
+
+    # Simplify coordinate list cleanly (keep every ~15-20m or sharp turn so JSON stays fast & crisp)
+    coords: List[List[float]] = []
+    for idx, nid in enumerate(node_path):
+        lat, lon = nodes[nid]
+        if idx == 0 or idx == len(node_path) - 1:
+            coords.append([round(lat, 6), round(lon, 6)])
+        else:
+            prev = coords[-1]
+            if haversine_m(prev[0], prev[1], lat, lon) >= 18.0:
+                coords.append([round(lat, 6), round(lon, 6)])
+
+    # Build Google Maps deep link with up to 9 sampled waypoints so Google Maps mirrors our route
+    gmaps_url = _build_google_maps_url(coords)
+
+    # Build crisp descriptive badge
+    highlights = []
+    if beach_pct >= 20:
+        highlights.append(f"{beach_pct}% Beach")
+    elif car_free_pct >= 45:
+        highlights.append(f"{car_free_pct}% Car-Free")
+    highlights.append(f"{total_crossings} crossing" + ("" if total_crossings == 1 else "s"))
+    summary = " · ".join(highlights)
+
+    return {
+        "kind": route_kind,
+        "distance_km": dist_km,
+        "estimated_duration_min": int(round(dist_km * 5.4)),
+        "road_crossings": total_crossings,
+        "major_crossings": major_x,
+        "minor_crossings": minor_x,
+        "beach_percent": beach_pct,
+        "car_free_percent": car_free_pct,
+        "score": score_int,
+        "summary": summary,
+        "points": coords,
+        "crossing_points": crossing_coords[:40],
+        "google_maps_url": gmaps_url,
+    }
+
+
+def _build_google_maps_url(coords: List[List[float]]) -> str:
+    if len(coords) < 2:
+        return "https://www.google.com/maps"
+    orig = f"{coords[0][0]},{coords[0][1]}"
+    dest = f"{coords[-1][0]},{coords[-1][1]}"
+    # Sample up to 7 intermediate waypoints evenly
+    mid_pts = coords[1:-1]
+    waypoints = []
+    if mid_pts:
+        count = min(7, len(mid_pts))
+        step = len(mid_pts) / float(count + 1)
+        for i in range(1, count + 1):
+            pt = mid_pts[min(len(mid_pts) - 1, int(round(i * step)))]
+            waypoints.append(f"{pt[0]},{pt[1]}")
+    url = f"https://www.google.com/maps/dir/?api=1&origin={orig}&destination={dest}&travelmode=walking"
+    if waypoints:
+        url += "&waypoints=" + "|".join(waypoints)
+    return url
+
+
+def plan_running_routes(
+    start_lat: float,
+    start_lon: float,
+    distance_km: float,
+    mode: str = "round_trip",
+    prefer_beach: bool = True,
+    avoid_crossings: bool = True,
+    end_lat: Optional[float] = None,
+    end_lon: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Optimize up to 3 running routes minimizing road crossings and prioritizing beachfront/parks."""
+    distance_km = max(1.5, min(30.0, float(distance_km)))
+    target_m = distance_km * 1000.0
+    clean_mode = "one_way" if str(mode).lower() == "one_way" else "round_trip"
+
+    has_explicit_end = clean_mode == "one_way" and end_lat is not None and end_lon is not None
+    if has_explicit_end:
+        crow_m = haversine_m(start_lat, start_lon, float(end_lat), float(end_lon))
+        mid_lat = (start_lat + float(end_lat)) * 0.5
+        mid_lon = (start_lon + float(end_lon)) * 0.5
+        radius_m = int(max(1800, min(9500, crow_m * 0.75 + 1200)))
+        graph = _fetch_osm_running_graph(mid_lat, mid_lon, radius_m)
+    else:
+        # For round trip, max distance from start is ~0.55 * target; for one-way, ~0.95 * target
+        factor = 0.58 if clean_mode == "round_trip" else 0.95
+        radius_m = int(max(1800, min(9500, target_m * factor + 800)))
+        graph = _fetch_osm_running_graph(start_lat, start_lon, radius_m)
+
+    start_node = _snap_nearest_node(graph, start_lat, start_lon)
+    if start_node is None:
+        raise ValueError("No runnable paths found near that starting point. Try dropping the pin closer to a road or promenade.")
+
+    start_coord = graph["nodes"][start_node]
+    candidates: List[Dict[str, Any]] = []
+
+    if has_explicit_end:
+        end_node = _snap_nearest_node(graph, float(end_lat), float(end_lon))
+        if end_node is None:
+            raise ValueError("No runnable paths found near that destination point.")
+        # Primary: beach + least-crossings optimized
+        _, _, parent1 = _dijkstra_tree(
+            graph, start_node, max(target_m * 2.0, 25000.0), prefer_beach, avoid_crossings, target_node=end_node
+        )
+        path1 = _reconstruct_path(parent1, start_node, end_node)
+        if path1:
+            r1 = _evaluate_route(graph, path1, target_m, prefer_beach, avoid_crossings, "One-Way Optimized")
+            r1["name"] = "Best Scenic Low-Crossing"
+            candidates.append(r1)
+        # Alternate: fastest direct low-crossing
+        _, _, parent2 = _dijkstra_tree(
+            graph, start_node, max(target_m * 2.0, 25000.0), False, avoid_crossings, target_node=end_node
+        )
+        path2 = _reconstruct_path(parent2, start_node, end_node)
+        if path2 and path2 != path1:
+            r2 = _evaluate_route(graph, path2, target_m, prefer_beach, avoid_crossings, "One-Way Direct")
+            r2["name"] = "Direct Low-Crossing"
+            candidates.append(r2)
+
+    elif clean_mode == "one_way":
+        # Auto-pick best destinations across distinct compass sectors at ~target_m
+        cost_map, dist_map, parent_map = _dijkstra_tree(
+            graph, start_node, target_m * 1.12, prefer_beach, avoid_crossings
+        )
+        sector_best: Dict[int, Tuple[float, int]] = {}
+        for nid, d_m in dist_map.items():
+            if d_m < target_m * 0.93 or d_m > target_m * 1.06:
+                continue
+            lat, lon = graph["nodes"][nid]
+            sector = int(bearing_deg(start_coord[0], start_coord[1], lat, lon) // 45)
+            # Lower cost-per-meter = more beach & fewer road crossings!
+            ratio = cost_map[nid] / max(1.0, d_m)
+            if sector not in sector_best or ratio < sector_best[sector][0]:
+                sector_best[sector] = (ratio, nid)
+
+        sector_names = ["North", "NE", "East", "SE", "South", "SW", "West", "NW"]
+        for sector, (_, end_nid) in sorted(sector_best.items(), key=lambda kv: kv[1][0])[:5]:
+            path = _reconstruct_path(parent_map, start_node, end_nid)
+            if len(path) < 4:
+                continue
+            ev = _evaluate_route(graph, path, target_m, prefer_beach, avoid_crossings, "One-Way")
+            ev["name"] = f"{sector_names[sector]} Coastal" if ev["beach_percent"] >= 25 else f"{sector_names[sector]} Scenic"
+            candidates.append(ev)
+
+    else:
+        # ROUND TRIP: pick best anchors at ~38%..54% of target_m across compass sectors
+        half_target = target_m * 0.5
+        cost_map, dist_map, parent_map = _dijkstra_tree(
+            graph, start_node, target_m * 0.62, prefer_beach, avoid_crossings
+        )
+        sector_anchors: Dict[int, Tuple[float, int]] = {}
+        for nid, d_m in dist_map.items():
+            if d_m < target_m * 0.42 or d_m > target_m * 0.52:
+                continue
+            lat, lon = graph["nodes"][nid]
+            sector = int(bearing_deg(start_coord[0], start_coord[1], lat, lon) // 45)
+            ratio = cost_map[nid] / max(1.0, d_m)
+            if sector not in sector_anchors or ratio < sector_anchors[sector][0]:
+                sector_anchors[sector] = (ratio, nid)
+
+        sector_names = ["North", "NE", "East", "SE", "South", "SW", "West", "NW"]
+        for sector, (_, anchor_nid) in sorted(sector_anchors.items(), key=lambda kv: kv[1][0])[:6]:
+            outbound = _reconstruct_path(parent_map, start_node, anchor_nid)
+            if len(outbound) < 4:
+                continue
+
+            # Candidate A: True Loop (penalize outbound edges on return leg)
+            out_edges = {
+                (outbound[i], outbound[i + 1]) if outbound[i] < outbound[i + 1] else (outbound[i + 1], outbound[i])
+                for i in range(len(outbound) - 1)
+            }
+            _, _, ret_parent = _dijkstra_tree(
+                graph,
+                anchor_nid,
+                target_m * 0.72,
+                prefer_beach,
+                avoid_crossings,
+                target_node=start_node,
+                penalized_edges=out_edges,
+            )
+            inbound = _reconstruct_path(ret_parent, anchor_nid, start_node)
+            if len(inbound) >= 4:
+                loop_nodes = outbound + inbound[1:]
+                ev_loop = _evaluate_route(graph, loop_nodes, target_m, prefer_beach, avoid_crossings, "Loop")
+                if abs(ev_loop["distance_km"] - distance_km) <= max(1.2, distance_km * 0.22):
+                    ev_loop["name"] = (
+                        f"{sector_names[sector]} Beach Loop"
+                        if ev_loop["beach_percent"] >= 25
+                        else f"{sector_names[sector]} Park/Path Loop"
+                    )
+                    candidates.append(ev_loop)
+
+            # Candidate B: Scenic Coastal Out-and-Back (often 0 crossings & 95% promenade!)
+            out_back_nodes = outbound + list(reversed(outbound[:-1]))
+            ev_ob = _evaluate_route(graph, out_back_nodes, target_m, prefer_beach, avoid_crossings, "Out & Back")
+            if abs(ev_ob["distance_km"] - distance_km) <= max(0.9, distance_km * 0.16):
+                ev_ob["name"] = (
+                    f"{sector_names[sector]} Beach Out & Back"
+                    if ev_ob["beach_percent"] >= 25
+                    else f"{sector_names[sector]} Out & Back"
+                )
+                candidates.append(ev_ob)
+
+    if not candidates:
+        raise ValueError(
+            "Could not build a route of that exact distance here. Try adjusting distance or moving the start pin slightly."
+        )
+
+    # Sort by runner quality score descending and deduplicate near-identical routes
+    candidates.sort(key=lambda c: (c["score"], -abs(c["distance_km"] - distance_km)), reverse=True)
+    selected: List[Dict[str, Any]] = []
+    for cand in candidates:
+        if len(selected) >= 3:
+            break
+        # Ensure variety between alternatives
+        is_dup = any(
+            abs(cand["distance_km"] - s["distance_km"]) < 0.25
+            and cand["kind"] == s["kind"]
+            and cand["road_crossings"] == s["road_crossings"]
+            and cand["beach_percent"] == s["beach_percent"]
+            for s in selected
+        )
+        if not is_dup:
+            cand["id"] = f"route_{len(selected) + 1}"
+            selected.append(cand)
+
+    return {
+        "mode": clean_mode,
+        "target_distance_km": distance_km,
+        "start": {"lat": round(start_coord[0], 6), "lon": round(start_coord[1], 6)},
+        "has_beach_nearby": graph["has_beach"],
+        "routes": selected,
+    }
+
+
+def build_gpx_string(name: str, points: List[List[float]]) -> str:
+    safe_name = xml_escape((name or "Garmin Live Run Route")[:64])
+    trkpts = "\n".join(
+        f'      <trkpt lat="{pt[0]:.6f}" lon="{pt[1]:.6f}"></trkpt>'
+        for pt in points
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<gpx version="1.1" creator="Garmin Live Dashboard" xmlns="http://www.topografix.com/GPX/1/1">\n'
+        "  <trk>\n"
+        f"    <name>{safe_name}</name>\n"
+        "    <type>running</type>\n"
+        "    <trkseg>\n"
+        f"{trkpts}\n"
+        "    </trkseg>\n"
+        "  </trk>\n"
+        "</gpx>\n"
+    )
+
+
+def push_route_course_to_garmin(
+    client: Garmin,
+    route_name: str,
+    points: List[List[float]],
+) -> Dict[str, Any]:
+    """Export route coordinates to GPX and upload as a navigable Garmin Connect Course."""
+    if len(points) < 2:
+        raise ValueError("Route needs at least 2 GPS points to upload to Garmin.")
+    gpx_xml = build_gpx_string(route_name, points)
+    with tempfile.TemporaryDirectory(prefix="garmin_gpx_") as tmp_dir:
+        gpx_path = Path(tmp_dir) / "running_route.gpx"
+        gpx_path.write_text(gpx_xml, encoding="utf-8")
+        uploaded = client.import_course(str(gpx_path))
+
+    course_id = None
+    if isinstance(uploaded, dict):
+        course_id = uploaded.get("courseId") or uploaded.get("id")
+    return {
+        "status": "ok",
+        "course_id": course_id,
+        "course_name": route_name,
+        "garmin_url": (
+            f"https://connect.garmin.com/modern/course/{course_id}"
+            if course_id
+            else "https://connect.garmin.com/modern/courses"
+        ),
+    }

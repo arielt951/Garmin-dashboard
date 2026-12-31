@@ -37,6 +37,11 @@ from coach import (
     push_strength_workout_to_garmin,
     refine_coach_plan,
 )
+from routes import (
+    plan_running_routes,
+    push_route_course_to_garmin,
+    search_places,
+)
 from storage import SessionStore
 
 load_dotenv()
@@ -73,7 +78,7 @@ PROFILE_FILE = Path(os.getenv("PROFILE_FILE", str(Path(__file__).parent / ".trai
 
 app = FastAPI(
     title="Garmin Pixel Live Dashboard API",
-    version="2.2.1",
+    version="2.3.0",
     docs_url=None if IS_CLOUD_RUN else "/docs",
     redoc_url=None if IS_CLOUD_RUN else "/redoc",
     openapi_url=None if IS_CLOUD_RUN else "/openapi.json",
@@ -1193,6 +1198,22 @@ class StrengthSetsUpdateRequest(BaseModel):
     sets: List[StrengthSetEditItem]
 
 
+class RoutePlanRequest(BaseModel):
+    start_lat: float
+    start_lon: float
+    distance_km: float = 8.0
+    mode: str = "round_trip"  # "round_trip" | "one_way"
+    prefer_beach: bool = True
+    avoid_crossings: bool = True
+    end_lat: Optional[float] = None
+    end_lon: Optional[float] = None
+
+
+class PushRouteGarminRequest(BaseModel):
+    route_name: str
+    points: List[List[float]]
+
+
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -1238,11 +1259,12 @@ def health() -> Dict[str, Any]:
     store = _get_session_store()
     return {
         "status": "ok",
-        "version": "2.2.1",
+        "version": "2.3.0",
         "multi_user": True,
         "firestore": store._use_firestore,
         "coach_enabled": True,
         "trends_enabled": True,
+        "routes_enabled": True,
         "invite_required": bool(INVITE_CODE),
     }
 
@@ -1980,6 +2002,111 @@ def post_update_strength_sets(
         "activity_id": activity_id,
         "updated_sets_count": res["updated_sets_count"],
     }
+
+
+def _require_auth_for_routes(
+    authorization: Optional[str],
+    x_api_key: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    bearer = _extract_bearer(authorization)
+    if bearer:
+        session = _get_session_store().get_session(bearer)
+        if not session:
+            raise HTTPException(status_code=401, detail="garmin_session_expired")
+        return session
+    if API_KEY and x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing credentials")
+    if not API_KEY and IS_CLOUD_RUN:
+        raise HTTPException(status_code=401, detail="Sign in with Garmin required")
+    return None
+
+
+@app.get("/api/routes/search")
+def route_place_search(
+    request: Request,
+    q: str = Query(default="", min_length=2, max_length=120),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    _rate_limiter.check(f"geo:{_rate_key_for_user(bearer, request)}", 20, 60, "Too many searches. Wait a moment.")
+    return {"results": search_places(q, limit=5)}
+
+
+@app.post("/api/routes/plan")
+def route_plan(
+    req: RoutePlanRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    _rate_limiter.check(
+        f"route:{_rate_key_for_user(bearer, request)}",
+        15,
+        3600,
+        "Hourly route planner limit reached. Try again shortly.",
+    )
+    if not (-90.0 <= req.start_lat <= 90.0 and -180.0 <= req.start_lon <= 180.0):
+        raise HTTPException(status_code=400, detail="Invalid start coordinates.")
+    if req.end_lat is not None and req.end_lon is not None:
+        if not (-90.0 <= req.end_lat <= 90.0 and -180.0 <= req.end_lon <= 180.0):
+            raise HTTPException(status_code=400, detail="Invalid destination coordinates.")
+    try:
+        return plan_running_routes(
+            start_lat=req.start_lat,
+            start_lon=req.start_lon,
+            distance_km=req.distance_km,
+            mode=req.mode,
+            prefer_beach=req.prefer_beach,
+            avoid_crossings=req.avoid_crossings,
+            end_lat=req.end_lat,
+            end_lon=req.end_lon,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Running route optimization failed")
+        raise HTTPException(status_code=502, detail=f"Route planner failed: {exc}") from exc
+
+
+@app.post("/api/routes/push-garmin")
+def route_push_garmin(
+    req: PushRouteGarminRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    session = _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    _rate_limiter.check(f"write:{_rate_key_for_user(bearer, request)}", 10, 3600, "Hourly Garmin write limit reached.")
+
+    if len(req.points) < 2 or len(req.points) > 4000:
+        raise HTTPException(status_code=400, detail="Route must have between 2 and 4000 GPS points.")
+
+    if bearer and session is not None:
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            res = push_route_course_to_garmin(user_client, req.route_name.strip() or "Garmin Live Run", req.points)
+            rotated = _dump_client_tokens(user_client)
+            if rotated and isinstance(session.get("cached_dashboard"), dict):
+                _get_session_store().update_tokens_and_cache(
+                    session_token=bearer,
+                    tokens_json_str=rotated,
+                    cached_dashboard=session["cached_dashboard"],
+                    cached_at=float(session.get("cached_at") or time.time()),
+                )
+            return res
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed uploading Garmin GPX course")
+            raise HTTPException(status_code=502, detail=f"Garmin course upload failed: {exc}") from exc
+
+    client = _init_garmin_client()
+    return push_route_course_to_garmin(client, req.route_name.strip() or "Garmin Live Run", req.points)
 
 
 @app.post("/api/coach/push-workout")
