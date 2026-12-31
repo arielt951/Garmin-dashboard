@@ -39,6 +39,8 @@ from coach import (
 )
 from routes import (
     fetch_past_run_routes,
+    fetch_route_for_activity,
+    list_garmin_run_history,
     plan_running_routes,
     push_route_course_to_garmin,
     search_places,
@@ -1218,6 +1220,11 @@ class PushRouteGarminRequest(BaseModel):
     activity_id: Optional[int] = None
 
 
+class AddSavedRouteRequest(BaseModel):
+    activity_id: int
+    custom_name: Optional[str] = None
+
+
 def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -2086,47 +2093,79 @@ def route_plan(
 
 
 _cached_past_routes: Optional[Dict[str, Any]] = None
-SAVED_ROUTES_MAX = 5
+SAVED_ROUTES_RECENT_DEFAULT = 5
+SAVED_ROUTES_TOTAL_MAX = 25
 SAVED_ROUTES_TTL_SECONDS = 21600  # 6 hours auto-refresh unless user taps Sync
+
+
+def _load_saved_routes_from_session(session: Optional[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+    if not session:
+        return [], 0.0
+    raw_saved = session.get("saved_past_routes_json")
+    saved_at = float(session.get("saved_past_routes_at") or 0.0)
+    if isinstance(raw_saved, str) and raw_saved.strip():
+        try:
+            parsed = json.loads(raw_saved)
+            if isinstance(parsed, list):
+                return parsed, saved_at
+        except Exception:
+            pass
+    return [], saved_at
+
+
+def _persist_saved_routes(
+    bearer: Optional[str],
+    routes_list: List[Dict[str, Any]],
+    now: float,
+    rotated_tokens: Optional[str] = None,
+) -> None:
+    global _cached_past_routes
+    if bearer:
+        store = _get_session_store()
+        store.save_cached_field(
+            session_token=bearer,
+            field_name="saved_past_routes_json",
+            value=json.dumps(routes_list, ensure_ascii=False),
+            tokens_json_str=rotated_tokens,
+        )
+        store.save_cached_field(
+            session_token=bearer,
+            field_name="saved_past_routes_at",
+            value=now,
+        )
+    else:
+        _cached_past_routes = {
+            "ts": now,
+            "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+            "routes": routes_list,
+        }
 
 
 @app.get("/api/routes/saved")
 def route_saved_past_runs(
     request: Request,
     refresh: bool = Query(default=False),
-    limit: int = Query(default=SAVED_ROUTES_MAX, ge=1, le=SAVED_ROUTES_MAX),
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    """Return the user's last 5 outdoor Garmin running routes saved in memory (Firestore), syncing on demand."""
-    global _cached_past_routes
+    """Return the user's saved Garmin running routes (last 5 auto-synced + manually pinned older runs)."""
     session = _require_auth_for_routes(authorization, x_api_key)
     bearer = _extract_bearer(authorization)
     now = time.time()
 
     if bearer and session is not None:
-        raw_saved = session.get("saved_past_routes_json")
-        saved_at = float(session.get("saved_past_routes_at") or 0.0)
-        existing_routes: List[Dict[str, Any]] = []
-        if isinstance(raw_saved, str) and raw_saved.strip():
-            try:
-                parsed = json.loads(raw_saved)
-                if isinstance(parsed, list):
-                    existing_routes = parsed
-            except Exception:
-                existing_routes = []
-
+        existing_routes, saved_at = _load_saved_routes_from_session(session)
         if existing_routes and not refresh and (now - saved_at) < SAVED_ROUTES_TTL_SECONDS:
             return {
-                "routes": existing_routes[:limit],
+                "routes": existing_routes[:SAVED_ROUTES_TOTAL_MAX],
                 "synced_at": datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat(timespec="seconds") if saved_at else None,
-                "max_saved": SAVED_ROUTES_MAX,
+                "max_saved": SAVED_ROUTES_TOTAL_MAX,
                 "from_cache": True,
             }
 
         _rate_limiter.check(
             f"saved_routes:{_rate_key_for_user(bearer, request)}",
-            10,
+            15,
             3600,
             "Hourly Garmin saved-routes sync limit reached. Try again shortly.",
         )
@@ -2134,26 +2173,16 @@ def route_saved_past_runs(
             user_client = _client_from_tokens_json(session["tokens_json"])
             fresh_routes = fetch_past_run_routes(
                 user_client,
-                limit=SAVED_ROUTES_MAX,
+                limit=SAVED_ROUTES_RECENT_DEFAULT,
                 existing_routes=existing_routes,
+                max_total=SAVED_ROUTES_TOTAL_MAX,
             )
             rotated = _dump_client_tokens(user_client)
-            store = _get_session_store()
-            store.save_cached_field(
-                session_token=bearer,
-                field_name="saved_past_routes_json",
-                value=json.dumps(fresh_routes, ensure_ascii=False),
-                tokens_json_str=rotated,
-            )
-            store.save_cached_field(
-                session_token=bearer,
-                field_name="saved_past_routes_at",
-                value=now,
-            )
+            _persist_saved_routes(bearer, fresh_routes, now, rotated)
             return {
-                "routes": fresh_routes[:limit],
+                "routes": fresh_routes,
                 "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
-                "max_saved": SAVED_ROUTES_MAX,
+                "max_saved": SAVED_ROUTES_TOTAL_MAX,
                 "from_cache": False,
             }
         except GarminConnectAuthenticationError as exc:
@@ -2162,9 +2191,9 @@ def route_saved_past_runs(
             logger.exception("Failed fetching past Garmin running routes")
             if existing_routes:
                 return {
-                    "routes": existing_routes[:limit],
+                    "routes": existing_routes[:SAVED_ROUTES_TOTAL_MAX],
                     "synced_at": datetime.fromtimestamp(saved_at, tz=timezone.utc).isoformat(timespec="seconds") if saved_at else None,
-                    "max_saved": SAVED_ROUTES_MAX,
+                    "max_saved": SAVED_ROUTES_TOTAL_MAX,
                     "from_cache": True,
                 }
             raise HTTPException(status_code=502, detail=f"Could not sync past Garmin routes: {exc}") from exc
@@ -2172,21 +2201,175 @@ def route_saved_past_runs(
     # Single-user local mode
     if _cached_past_routes and not refresh and (now - float(_cached_past_routes.get("ts") or 0)) < SAVED_ROUTES_TTL_SECONDS:
         return {
-            "routes": (_cached_past_routes.get("routes") or [])[:limit],
+            "routes": (_cached_past_routes.get("routes") or [])[:SAVED_ROUTES_TOTAL_MAX],
             "synced_at": _cached_past_routes.get("synced_at"),
-            "max_saved": SAVED_ROUTES_MAX,
+            "max_saved": SAVED_ROUTES_TOTAL_MAX,
             "from_cache": True,
         }
     client = _init_garmin_client()
     existing = (_cached_past_routes or {}).get("routes") or []
-    fresh = fetch_past_run_routes(client, limit=SAVED_ROUTES_MAX, existing_routes=existing)
-    synced_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds")
-    _cached_past_routes = {"ts": now, "synced_at": synced_iso, "routes": fresh}
+    fresh = fetch_past_run_routes(
+        client,
+        limit=SAVED_ROUTES_RECENT_DEFAULT,
+        existing_routes=existing,
+        max_total=SAVED_ROUTES_TOTAL_MAX,
+    )
+    _persist_saved_routes(None, fresh, now)
     return {
-        "routes": fresh[:limit],
-        "synced_at": synced_iso,
-        "max_saved": SAVED_ROUTES_MAX,
+        "routes": fresh,
+        "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+        "max_saved": SAVED_ROUTES_TOTAL_MAX,
         "from_cache": False,
+    }
+
+
+@app.get("/api/routes/garmin-history")
+def route_garmin_run_history(
+    request: Request,
+    offset: int = Query(default=0, ge=0, le=1000),
+    limit: int = Query(default=40, ge=10, le=60),
+    q: str = Query(default="", max_length=80),
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Browse older outdoor GPS runs from Garmin Connect so user can manually add any route."""
+    session = _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    _rate_limiter.check(
+        f"history:{_rate_key_for_user(bearer, request)}",
+        30,
+        3600,
+        "Hourly Garmin run history browse limit reached.",
+    )
+    if bearer and session is not None:
+        existing_routes, _ = _load_saved_routes_from_session(session)
+        saved_ids = {int(r["activity_id"]) for r in existing_routes if r.get("activity_id")}
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            return list_garmin_run_history(user_client, offset=offset, page_size=limit, saved_ids=saved_ids, query=q)
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed listing Garmin run history")
+            raise HTTPException(status_code=502, detail=f"Could not load Garmin run history: {exc}") from exc
+
+    existing = (_cached_past_routes or {}).get("routes") or []
+    saved_ids = {int(r["activity_id"]) for r in existing if r.get("activity_id")}
+    client = _init_garmin_client()
+    return list_garmin_run_history(client, offset=offset, page_size=limit, saved_ids=saved_ids, query=q)
+
+
+@app.post("/api/routes/saved/add")
+def route_add_saved_run(
+    req: AddSavedRouteRequest,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Manually add an older Garmin running activity to the user's saved routes (pinned in memory)."""
+    session = _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    _rate_limiter.check(
+        f"saved_add:{_rate_key_for_user(bearer, request)}",
+        25,
+        3600,
+        "Hourly saved-route add limit reached.",
+    )
+    if req.activity_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid Garmin activity ID.")
+
+    now = time.time()
+    if bearer and session is not None:
+        existing_routes, _ = _load_saved_routes_from_session(session)
+        # If already saved, mark pinned and optionally update custom name
+        for item in existing_routes:
+            if int(item.get("activity_id") or 0) == req.activity_id:
+                item["pinned"] = True
+                if req.custom_name and req.custom_name.strip():
+                    item["name"] = req.custom_name.strip()[:64]
+                _persist_saved_routes(bearer, existing_routes, now)
+                return {
+                    "routes": existing_routes,
+                    "added_activity_id": req.activity_id,
+                    "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+                    "max_saved": SAVED_ROUTES_TOTAL_MAX,
+                }
+        if len(existing_routes) >= SAVED_ROUTES_TOTAL_MAX:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Saved routes limit ({SAVED_ROUTES_TOTAL_MAX}) reached — remove an older saved route first.",
+            )
+        try:
+            user_client = _client_from_tokens_json(session["tokens_json"])
+            built = fetch_route_for_activity(
+                user_client,
+                req.activity_id,
+                pinned=True,
+                custom_name=req.custom_name,
+            )
+            if not built:
+                raise HTTPException(
+                    status_code=400,
+                    detail="That run doesn't have a GPS map track (e.g. treadmill or indoor run).",
+                )
+            updated = [built] + existing_routes
+            rotated = _dump_client_tokens(user_client)
+            _persist_saved_routes(bearer, updated, now, rotated)
+            return {
+                "routes": updated,
+                "added_activity_id": req.activity_id,
+                "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+                "max_saved": SAVED_ROUTES_TOTAL_MAX,
+            }
+        except HTTPException:
+            raise
+        except GarminConnectAuthenticationError as exc:
+            raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
+        except Exception as exc:
+            logger.exception("Failed adding older Garmin run %s", req.activity_id)
+            raise HTTPException(status_code=502, detail=f"Could not save route: {exc}") from exc
+
+    existing = list((_cached_past_routes or {}).get("routes") or [])
+    client = _init_garmin_client()
+    built = fetch_route_for_activity(client, req.activity_id, pinned=True, custom_name=req.custom_name)
+    if not built:
+        raise HTTPException(status_code=400, detail="That run doesn't have a GPS map track.")
+    updated = [built] + [r for r in existing if int(r.get("activity_id") or 0) != req.activity_id]
+    _persist_saved_routes(None, updated[:SAVED_ROUTES_TOTAL_MAX], now)
+    return {
+        "routes": updated[:SAVED_ROUTES_TOTAL_MAX],
+        "added_activity_id": req.activity_id,
+        "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+        "max_saved": SAVED_ROUTES_TOTAL_MAX,
+    }
+
+
+@app.delete("/api/routes/saved/{activity_id}")
+def route_delete_saved_run(
+    activity_id: int,
+    authorization: Optional[str] = Header(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """Remove a saved route from memory."""
+    session = _require_auth_for_routes(authorization, x_api_key)
+    bearer = _extract_bearer(authorization)
+    now = time.time()
+    if bearer and session is not None:
+        existing_routes, _ = _load_saved_routes_from_session(session)
+        updated = [r for r in existing_routes if int(r.get("activity_id") or 0) != activity_id]
+        _persist_saved_routes(bearer, updated, now)
+        return {
+            "routes": updated,
+            "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+            "max_saved": SAVED_ROUTES_TOTAL_MAX,
+        }
+    existing = list((_cached_past_routes or {}).get("routes") or [])
+    updated = [r for r in existing if int(r.get("activity_id") or 0) != activity_id]
+    _persist_saved_routes(None, updated, now)
+    return {
+        "routes": updated,
+        "synced_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
+        "max_saved": SAVED_ROUTES_TOTAL_MAX,
     }
 
 

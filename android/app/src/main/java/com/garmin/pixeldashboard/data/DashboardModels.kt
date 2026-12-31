@@ -927,6 +927,7 @@ data class SavedRunRoute(
     @SerialName("elevation_gain_m") val elevationGainM: Int = 0,
     @SerialName("avg_hr") val avgHr: Int? = null,
     @SerialName("location_name") val locationName: String = "",
+    val pinned: Boolean = false,
     val points: List<List<Double>> = emptyList(),
     @SerialName("google_maps_url") val googleMapsUrl: String = "",
     @SerialName("garmin_activity_url") val garminActivityUrl: String = ""
@@ -936,7 +937,37 @@ data class SavedRunRoute(
 data class SavedRunRoutesResponse(
     val routes: List<SavedRunRoute> = emptyList(),
     @SerialName("synced_at") val syncedAt: String? = null,
-    @SerialName("max_saved") val maxSaved: Int = 5,
+    @SerialName("max_saved") val maxSaved: Int = 25,
     @SerialName("from_cache") val fromCache: Boolean = false,
+    @SerialName("added_activity_id") val addedActivityId: Long? = null,
     val detail: String? = null
+)
+
+@Serializable
+data class GarminRunHistoryItem(
+    @SerialName("activity_id") val activityId: Long = 0L,
+    val name: String = "Run",
+    val date: String = "",
+    @SerialName("distance_km") val distanceKm: Double = 0.0,
+    @SerialName("duration_min") val durationMin: Int = 0,
+    @SerialName("avg_pace_display") val avgPaceDisplay: String? = null,
+    @SerialName("elevation_gain_m") val elevationGainM: Int = 0,
+    @SerialName("avg_hr") val avgHr: Int? = null,
+    @SerialName("location_name") val locationName: String = "",
+    @SerialName("already_saved") val alreadySaved: Boolean = false
+)
+
+@Serializable
+data class GarminRunHistoryResponse(
+    val runs: List<GarminRunHistoryItem> = emptyList(),
+    val offset: Int = 0,
+    @SerialName("next_offset") val nextOffset: Int = 0,
+    @SerialName("has_more") val hasMore: Boolean = false,
+    val detail: String? = null
+)
+
+@Serializable
+data class AddSavedRouteRequest(
+    @SerialName("activity_id") val activityId: Long,
+    @SerialName("custom_name") val customName: String? = null
 )

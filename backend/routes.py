@@ -1263,97 +1263,202 @@ def _format_run_pace(dist_m: float, dur_s: float) -> Optional[str]:
     return f"{mins}:{secs:02d} /km"
 
 
+def _is_outdoor_gps_run(act: Dict[str, Any]) -> bool:
+    if not isinstance(act, dict):
+        return False
+    act_type = act.get("activityType") or act.get("activityTypeDTO") or {}
+    type_key = str(act_type.get("typeKey") or "").lower()
+    is_outdoor_run = (
+        ("running" in type_key or type_key in ("trail_running", "street_running", "track_running"))
+        and "treadmill" not in type_key
+        and "indoor" not in type_key
+    )
+    if not is_outdoor_run:
+        return False
+    if act.get("hasPolyline") is False:
+        return False
+    summary = act.get("summaryDTO") if isinstance(act.get("summaryDTO"), dict) else {}
+    dist_m = float(act.get("distance") or summary.get("distance") or 0.0)
+    return dist_m >= 400.0
+
+
+def _activity_summary_fields(act: Dict[str, Any]) -> Dict[str, Any]:
+    summary = act.get("summaryDTO") if isinstance(act.get("summaryDTO"), dict) else {}
+    dist_m = float(act.get("distance") or summary.get("distance") or 0.0)
+    dur_s = float(act.get("duration") or summary.get("duration") or 0.0)
+    elev_m = int(round(float(act.get("elevationGain") or summary.get("elevationGain") or 0.0)))
+    raw_hr = act.get("averageHR") if act.get("averageHR") is not None else summary.get("averageHR")
+    avg_hr = int(round(float(raw_hr))) if raw_hr else None
+    start_local = str(act.get("startTimeLocal") or summary.get("startTimeLocal") or "")
+    date_iso = start_local[:10] if len(start_local) >= 10 else ""
+    name = str(act.get("activityName") or "").strip() or f"Run {date_iso}".strip()
+    location_name = str(act.get("locationName") or "").strip()
+    return {
+        "name": name,
+        "date": date_iso,
+        "distance_km": round(dist_m / 1000.0, 2),
+        "duration_min": int(round(dur_s / 60.0)),
+        "avg_pace_display": _format_run_pace(dist_m, dur_s),
+        "elevation_gain_m": elev_m,
+        "avg_hr": avg_hr,
+        "location_name": location_name,
+    }
+
+
+def fetch_route_for_activity(
+    client: Garmin,
+    activity_id: int,
+    act_meta: Optional[Dict[str, Any]] = None,
+    pinned: bool = False,
+    custom_name: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fetch GPS track and route summary for a single Garmin running activity."""
+    act_id = int(activity_id)
+    meta = act_meta
+    if not isinstance(meta, dict):
+        try:
+            meta = client.get_activity(str(act_id)) or {}
+        except Exception as exc:
+            logger.warning("get_activity(%s) failed: %s", act_id, exc)
+            meta = {}
+
+    raw_pts: List[Tuple[float, float]] = []
+    try:
+        details = client.get_activity_details(str(act_id), maxchart=10, maxpoly=800)
+        raw_pts = _extract_points_from_details(details)
+    except Exception as exc:
+        logger.warning("get_activity_details failed for %s: %s", act_id, exc)
+
+    if len(raw_pts) < 2:
+        try:
+            gpx_raw = client.download_activity(str(act_id), dl_fmt=client.ActivityDownloadFormat.GPX)
+            if isinstance(gpx_raw, (bytes, bytearray)):
+                raw_pts = _extract_points_from_gpx_bytes(bytes(gpx_raw))
+        except Exception as exc:
+            logger.warning("GPX fallback failed for %s: %s", act_id, exc)
+
+    points = _simplify_gps_points(raw_pts, min_step_m=25.0, max_points=280)
+    if len(points) < 2:
+        return None
+
+    fields = _activity_summary_fields(meta)
+    final_name = (custom_name or "").strip()[:64] or fields["name"]
+    return {
+        "activity_id": act_id,
+        "name": final_name,
+        "date": fields["date"],
+        "distance_km": fields["distance_km"],
+        "duration_min": fields["duration_min"],
+        "avg_pace_display": fields["avg_pace_display"],
+        "elevation_gain_m": fields["elevation_gain_m"],
+        "avg_hr": fields["avg_hr"],
+        "location_name": fields["location_name"],
+        "pinned": bool(pinned),
+        "points": points,
+        "google_maps_url": _build_google_maps_url(points),
+        "garmin_activity_url": f"https://connect.garmin.com/modern/activity/{act_id}",
+    }
+
+
+def list_garmin_run_history(
+    client: Garmin,
+    offset: int = 0,
+    page_size: int = 40,
+    saved_ids: Optional[Set[int]] = None,
+    query: str = "",
+) -> Dict[str, Any]:
+    """Browse older outdoor GPS running activities in Garmin Connect (fast, no polyline download yet)."""
+    off = max(0, int(offset))
+    lim = max(10, min(60, int(page_size)))
+    q_low = (query or "").strip().lower()
+    saved_set = saved_ids or set()
+
+    activities = client.get_activities(off, lim) or []
+    runs: List[Dict[str, Any]] = []
+    for act in activities:
+        if not _is_outdoor_gps_run(act):
+            continue
+        try:
+            act_id = int(act["activityId"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        fields = _activity_summary_fields(act)
+        if q_low:
+            haystack = f"{fields['name']} {fields['location_name']} {fields['date']}".lower()
+            if q_low not in haystack:
+                continue
+        runs.append(
+            {
+                "activity_id": act_id,
+                **fields,
+                "already_saved": act_id in saved_set,
+            }
+        )
+
+    return {
+        "runs": runs,
+        "offset": off,
+        "next_offset": off + len(activities),
+        "has_more": len(activities) >= lim,
+    }
+
+
 def fetch_past_run_routes(
     client: Garmin,
     limit: int = 5,
     existing_routes: Optional[List[Dict[str, Any]]] = None,
+    max_total: int = 25,
 ) -> List[Dict[str, Any]]:
-    """Fetch and store up to `limit` most recent outdoor GPS running routes from Garmin Connect."""
-    max_routes = max(1, min(20, int(limit)))
+    """Fetch up to `limit` most recent outdoor GPS runs AND preserve all manually pinned older routes."""
+    max_recent = max(1, min(10, int(limit)))
     cached_by_id: Dict[int, Dict[str, Any]] = {}
+    pinned_existing: List[Dict[str, Any]] = []
     for item in existing_routes or []:
         if isinstance(item, dict) and item.get("activity_id") and isinstance(item.get("points"), list) and len(item["points"]) >= 2:
             try:
-                cached_by_id[int(item["activity_id"])] = item
+                aid = int(item["activity_id"])
+                cached_by_id[aid] = item
+                if item.get("pinned"):
+                    pinned_existing.append(item)
             except (TypeError, ValueError):
                 continue
 
     activities = client.get_activities(0, 40) or []
-    saved: List[Dict[str, Any]] = []
+    recent: List[Dict[str, Any]] = []
+    seen_ids: Set[int] = set()
 
     for act in activities:
-        if len(saved) >= max_routes:
+        if len(recent) >= max_recent:
             break
-        if not isinstance(act, dict):
-            continue
-        type_key = str((act.get("activityType") or {}).get("typeKey") or "").lower()
-        is_outdoor_run = (
-            ("running" in type_key or type_key in ("trail_running", "street_running", "track_running"))
-            and "treadmill" not in type_key
-            and "indoor" not in type_key
-        )
-        if not is_outdoor_run:
-            continue
-        if act.get("hasPolyline") is False:
-            continue
-        dist_m = float(act.get("distance") or 0.0)
-        if dist_m < 400.0:
+        if not _is_outdoor_gps_run(act):
             continue
         try:
             act_id = int(act["activityId"])
         except (KeyError, TypeError, ValueError):
             continue
 
-        # Reuse cached GPS route geometry if we already saved this activity
         if act_id in cached_by_id:
-            saved.append(cached_by_id[act_id])
+            recent.append(cached_by_id[act_id])
+            seen_ids.add(act_id)
             continue
 
-        raw_pts: List[Tuple[float, float]] = []
+        built = fetch_route_for_activity(client, act_id, act_meta=act, pinned=False)
+        if built:
+            recent.append(built)
+            seen_ids.add(act_id)
+
+    # Append manually pinned older routes that are not already in the top recent list
+    merged = list(recent)
+    for p_item in pinned_existing:
         try:
-            details = client.get_activity_details(str(act_id), maxchart=10, maxpoly=800)
-            raw_pts = _extract_points_from_details(details)
-        except Exception as exc:
-            logger.warning("get_activity_details failed for %s: %s", act_id, exc)
-
-        if len(raw_pts) < 2:
-            try:
-                gpx_raw = client.download_activity(str(act_id), dl_fmt=client.ActivityDownloadFormat.GPX)
-                if isinstance(gpx_raw, (bytes, bytearray)):
-                    raw_pts = _extract_points_from_gpx_bytes(bytes(gpx_raw))
-            except Exception as exc:
-                logger.warning("GPX fallback failed for %s: %s", act_id, exc)
-
-        points = _simplify_gps_points(raw_pts, min_step_m=25.0, max_points=280)
-        if len(points) < 2:
+            aid = int(p_item["activity_id"])
+        except (TypeError, ValueError):
             continue
+        if aid not in seen_ids:
+            merged.append(p_item)
+            seen_ids.add(aid)
 
-        dur_s = float(act.get("duration") or 0.0)
-        elev_m = int(round(float(act.get("elevationGain") or 0.0)))
-        avg_hr = int(round(float(act["averageHR"]))) if act.get("averageHR") else None
-        start_local = str(act.get("startTimeLocal") or "")
-        date_iso = start_local[:10] if len(start_local) >= 10 else ""
-        name = str(act.get("activityName") or "").strip() or f"Run {date_iso}".strip()
-        location_name = str(act.get("locationName") or "").strip()
-
-        saved.append(
-            {
-                "activity_id": act_id,
-                "name": name,
-                "date": date_iso,
-                "distance_km": round(dist_m / 1000.0, 2),
-                "duration_min": int(round(dur_s / 60.0)),
-                "avg_pace_display": _format_run_pace(dist_m, dur_s),
-                "elevation_gain_m": elev_m,
-                "avg_hr": avg_hr,
-                "location_name": location_name,
-                "points": points,
-                "google_maps_url": _build_google_maps_url(points),
-                "garmin_activity_url": f"https://connect.garmin.com/modern/activity/{act_id}",
-            }
-        )
-
-    return saved
+    return merged[:max_total]
 
 
 def _extract_json_payload(resp_or_dict: Any) -> Dict[str, Any]:

@@ -583,6 +583,100 @@ object DashboardRepository {
         }
     }
 
+    suspend fun fetchGarminRunHistory(
+        context: Context,
+        offset: Int = 0,
+        limit: Int = 40,
+        query: String = ""
+    ): Result<GarminRunHistoryResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val encodedQ = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "$baseUrl/api/routes/garmin-history?offset=$offset&limit=$limit&q=$encodedQ"
+        val req = Request.Builder()
+            .url(url)
+            .withAuthHeaders(state.config)
+            .get()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<GarminRunHistoryResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Run history failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected Garmin history response.")
+            }
+        }
+    }
+
+    suspend fun addSavedRunRoute(
+        context: Context,
+        activityId: Long,
+        customName: String? = null
+    ): Result<SavedRunRoutesResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val payload = DashboardStore.json.encodeToString(
+            AddSavedRouteRequest(activityId = activityId, customName = customName)
+        )
+        val req = Request.Builder()
+            .url("$baseUrl/api/routes/saved/add")
+            .withAuthHeaders(state.config)
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 && body.contains("garmin_session_expired")) {
+                    DashboardStore.clearSession(context, "Garmin session expired — please sign in again.")
+                    error("Garmin session expired — please sign in again.")
+                }
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<SavedRunRoutesResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Add route failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected add route response.")
+            }
+        }
+    }
+
+    suspend fun deleteSavedRunRoute(
+        context: Context,
+        activityId: Long
+    ): Result<SavedRunRoutesResponse> = withContext(Dispatchers.IO) {
+        val state = DashboardStore.getState(context)
+        val baseUrl = state.config.effectiveServerUrl()
+        validateBackendUrl(baseUrl)?.let { return@withContext Result.failure(IllegalStateException(it)) }
+        val req = Request.Builder()
+            .url("$baseUrl/api/routes/saved/$activityId")
+            .withAuthHeaders(state.config)
+            .delete()
+            .build()
+        runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val parsed = runCatching {
+                    DashboardStore.json.decodeFromString<SavedRunRoutesResponse>(body)
+                }.getOrNull()
+                if (!resp.isSuccessful) {
+                    error(parsed?.detail ?: "Remove route failed (HTTP ${resp.code}): ${body.take(140)}")
+                }
+                parsed ?: error("Unexpected remove route response.")
+            }
+        }
+    }
+
     suspend fun pushRouteToGarmin(
         context: Context,
         routeName: String,

@@ -41,9 +41,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddLocationAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
@@ -93,6 +95,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.garmin.pixeldashboard.data.DashboardRepository
+import com.garmin.pixeldashboard.data.GarminRunHistoryItem
 import com.garmin.pixeldashboard.data.PlaceSearchItem
 import com.garmin.pixeldashboard.data.PlannedRoute
 import com.garmin.pixeldashboard.data.PushRouteGarminResponse
@@ -369,7 +372,7 @@ fun RoutePlannerDialog(
     var isPushingCourse by remember { mutableStateOf(false) }
     var pushedCourse by remember { mutableStateOf<PushRouteGarminResponse?>(null) }
 
-    // Saved Past Garmin Runs tab state (last 5 routes kept in memory)
+    // Saved Past Garmin Runs tab state (last 5 auto-synced + manually added older runs)
     var plannerTab by remember { mutableStateOf("plan") } // "plan" | "saved"
     var savedRoutes by remember { mutableStateOf<List<SavedRunRoute>>(emptyList()) }
     var selectedSavedIdx by remember { mutableIntStateOf(0) }
@@ -378,6 +381,17 @@ fun RoutePlannerDialog(
     var savedError by remember { mutableStateOf<String?>(null) }
     var isPushingSaved by remember { mutableStateOf(false) }
     var pushedSavedCourse by remember { mutableStateOf<PushRouteGarminResponse?>(null) }
+
+    // Older Garmin Runs picker state
+    var showHistoryPicker by remember { mutableStateOf(false) }
+    var historyRuns by remember { mutableStateOf<List<GarminRunHistoryItem>>(emptyList()) }
+    var historyNextOffset by remember { mutableIntStateOf(0) }
+    var historyHasMore by remember { mutableStateOf(false) }
+    var historyQuery by remember { mutableStateOf("") }
+    var isLoadingHistory by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf<String?>(null) }
+    var addingActivityId by remember { mutableStateOf<Long?>(null) }
+    var deletingActivityId by remember { mutableStateOf<Long?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mapReady by remember { mutableStateOf(false) }
@@ -398,6 +412,40 @@ fun RoutePlannerDialog(
                     savedError = ex.message ?: "Failed to load saved Garmin routes."
                 }
                 isLoadingSaved = false
+            }
+        }
+    }
+
+    val loadOlderHistory: (Boolean) -> Unit = { reset ->
+        if (!isLoadingHistory) {
+            keyboardController?.hide()
+            focusManager.clearFocus()
+            scope.launch {
+                isLoadingHistory = true
+                historyError = null
+                val off = if (reset) 0 else historyNextOffset
+                DashboardRepository.fetchGarminRunHistory(
+                    context = context,
+                    offset = off,
+                    limit = 40,
+                    query = historyQuery
+                ).onSuccess { resp ->
+                    val savedIdSet = savedRoutes.map { it.activityId }.toSet()
+                    val annotated = resp.runs.map { it.copy(alreadySaved = it.alreadySaved || it.activityId in savedIdSet) }
+                    historyRuns = if (reset) annotated else (historyRuns + annotated).distinctBy { it.activityId }
+                    historyNextOffset = resp.nextOffset
+                    historyHasMore = resp.hasMore
+                    if (historyRuns.isEmpty()) {
+                        historyError = if (historyQuery.isNotBlank()) {
+                            "No outdoor runs matched '${historyQuery.trim()}' in this batch — try Load Older Runs or clear the filter."
+                        } else {
+                            "No outdoor GPS runs found in this Garmin history page."
+                        }
+                    }
+                }.onFailure { ex ->
+                    historyError = ex.message ?: "Could not load Garmin run history."
+                }
+                isLoadingHistory = false
             }
         }
     }
@@ -758,39 +806,231 @@ fun RoutePlannerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (plannerTab == "saved") {
-                    // Header + Sync Last 5 Runs button
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    // Header + Action Buttons (+ Add Older Run & Sync)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "PAST GARMIN RUN ROUTES",
+                                text = "SAVED GARMIN RUN ROUTES",
                                 color = palette.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Last 5 outdoor GPS runs saved in memory — tap one to preview & send to watch",
+                                text = "Last 5 recent runs + any older runs you manually add — tap one to preview & send to watch",
                                 color = palette.textMuted,
                                 fontSize = 10.sp
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = { loadSavedRoutes(true) },
-                            enabled = !isLoadingSaved,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, palette.cyan)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isLoadingSaved) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
-                            } else {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Sync past runs", tint = palette.cyan, modifier = Modifier.size(16.dp))
+                            Button(
+                                onClick = {
+                                    showHistoryPicker = !showHistoryPicker
+                                    if (showHistoryPicker && historyRuns.isEmpty() && !isLoadingHistory) {
+                                        loadOlderHistory(true)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (showHistoryPicker) palette.aiBg else palette.cyan
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (showHistoryPicker) Icons.Rounded.Close else Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = if (showHistoryPicker) palette.cyan else Color(0xFF06101B),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (showHistoryPicker) "Close Older Runs" else "Add Older Run",
+                                    color = if (showHistoryPicker) palette.cyan else Color(0xFF06101B),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
-                            Spacer(Modifier.width(4.dp))
-                            Text("Sync", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            OutlinedButton(
+                                onClick = { loadSavedRoutes(true) },
+                                enabled = !isLoadingSaved,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, palette.cyan)
+                            ) {
+                                if (isLoadingSaved) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "Sync past runs", tint = palette.cyan, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sync", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // Inline Older Garmin Runs Browser & Picker
+                    if (showHistoryPicker) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                            border = BorderStroke(1.2.dp, palette.cyan.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "BROWSE OLDER GARMIN RUNS",
+                                    color = palette.cyan,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = historyQuery,
+                                        onValueChange = { historyQuery = it },
+                                        placeholder = { Text("Filter name, city, or YYYY-MM", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { loadOlderHistory(true) }),
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    IconButton(
+                                        onClick = { loadOlderHistory(true) },
+                                        enabled = !isLoadingHistory,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.cyan)
+                                    ) {
+                                        if (isLoadingHistory && historyRuns.isEmpty()) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                        } else {
+                                            Icon(Icons.Rounded.Search, contentDescription = "Filter runs", tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+
+                                if (!historyError.isNullOrBlank()) {
+                                    Text(historyError!!, color = palette.coral, fontSize = 11.sp)
+                                }
+
+                                if (isLoadingHistory && historyRuns.isEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.cyan)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Loading your Garmin running history...", color = palette.textSecondary, fontSize = 11.sp)
+                                    }
+                                }
+
+                                historyRuns.forEach { hist ->
+                                    val isAddingThis = addingActivityId == hist.activityId
+                                    val alreadyInSaved = hist.alreadySaved || savedRoutes.any { it.activityId == hist.activityId }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.bgCard)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = hist.name,
+                                                color = palette.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    hist.date.takeIf { it.isNotBlank() },
+                                                    "${hist.distanceKm} km",
+                                                    hist.avgPaceDisplay,
+                                                    if (hist.elevationGainM > 0) "+${hist.elevationGainM}m" else null
+                                                ).joinToString(" · "),
+                                                color = palette.textMuted,
+                                                fontSize = 10.sp,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        if (alreadyInSaved) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(palette.emerald.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            ) {
+                                                Text("Saved ✓", color = palette.emerald, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        addingActivityId = hist.activityId
+                                                        historyError = null
+                                                        DashboardRepository.addSavedRunRoute(context, hist.activityId)
+                                                            .onSuccess { resp ->
+                                                                savedRoutes = resp.routes
+                                                                val newIdx = resp.routes.indexOfFirst { it.activityId == hist.activityId }
+                                                                selectedSavedIdx = if (newIdx >= 0) newIdx else 0
+                                                                pushedSavedCourse = null
+                                                                historyRuns = historyRuns.map {
+                                                                    if (it.activityId == hist.activityId) it.copy(alreadySaved = true) else it
+                                                                }
+                                                            }
+                                                            .onFailure { ex ->
+                                                                historyError = ex.message ?: "Could not add this run."
+                                                            }
+                                                        addingActivityId = null
+                                                    }
+                                                },
+                                                enabled = addingActivityId == null,
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = palette.cyan)
+                                            ) {
+                                                if (isAddingThis) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                                } else {
+                                                    Text("+ Add", color = Color(0xFF06101B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (historyHasMore) {
+                                    OutlinedButton(
+                                        onClick = { loadOlderHistory(false) },
+                                        enabled = !isLoadingHistory,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, palette.cyan.copy(alpha = 0.6f))
+                                    ) {
+                                        if (isLoadingHistory) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Loading older runs...", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        } else {
+                                            Text("Load Older Runs", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -849,13 +1089,26 @@ fun RoutePlannerDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.name,
-                                                color = palette.textPrimary,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = item.name,
+                                                    color = palette.textPrimary,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (item.pinned) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(Color(0xFFA855F7).copy(alpha = 0.2f))
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text("ADDED", color = Color(0xFFA855F7), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
                                             Text(
                                                 text = listOfNotNull(
                                                     item.date.takeIf { it.isNotBlank() },
@@ -866,18 +1119,52 @@ fun RoutePlannerDialog(
                                                 maxLines = 1
                                             )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isSelected) palette.cyan.copy(alpha = 0.2f) else palette.bgPill)
-                                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "${item.distanceKm} km",
-                                                color = if (isSelected) palette.cyan else palette.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (isSelected) palette.cyan.copy(alpha = 0.2f) else palette.bgPill)
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${item.distanceKm} km",
+                                                    color = if (isSelected) palette.cyan else palette.textPrimary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            if (item.pinned) {
+                                                IconButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            deletingActivityId = item.activityId
+                                                            DashboardRepository.deleteSavedRunRoute(context, item.activityId)
+                                                                .onSuccess { resp ->
+                                                                    savedRoutes = resp.routes
+                                                                    if (selectedSavedIdx >= resp.routes.size) {
+                                                                        selectedSavedIdx = (resp.routes.size - 1).coerceAtLeast(0)
+                                                                    }
+                                                                    pushedSavedCourse = null
+                                                                    historyRuns = historyRuns.map {
+                                                                        if (it.activityId == item.activityId) it.copy(alreadySaved = false) else it
+                                                                    }
+                                                                }
+                                                                .onFailure { ex ->
+                                                                    savedError = ex.message ?: "Failed to remove saved route."
+                                                                }
+                                                            deletingActivityId = null
+                                                        }
+                                                    },
+                                                    enabled = deletingActivityId == null,
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    if (deletingActivityId == item.activityId) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = palette.coral)
+                                                    } else {
+                                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove route", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
