@@ -38,7 +38,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -1573,11 +1576,12 @@ private fun TodayHeroGaugeCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = reading.def.shortLabel,
+                text = reading.def.title,
                 color = accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                maxLines = 2,
+                lineHeight = 14.sp,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -1681,11 +1685,12 @@ private fun TodayCompactMetricCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = reading.def.shortLabel,
+                text = reading.def.title,
                 color = palette.textMuted,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                maxLines = 2,
+                lineHeight = 13.sp,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -2310,26 +2315,92 @@ private fun CustomizeDashboardSheet(
                             }
                         }
 
+                        // Live Active Selection Preview (unmistakable Hero 1/2 + Grid pills)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.bgCard)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "ACTIVE ON TODAY (${todayMetrics.size})",
+                                color = palette.emerald,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                todayMetrics.take(2).forEachIndexed { idx, mId ->
+                                    val def = MetricCatalog.byId(mId)
+                                    ActiveSlotCard(
+                                        slotNumber = idx + 1,
+                                        slotLabel = "Hero ${idx + 1}",
+                                        title = def?.title ?: mId,
+                                        accent = palette.emerald,
+                                        canRemove = todayMetrics.size > 1,
+                                        onRemove = {
+                                            val next = todayMetrics.toMutableList().apply { remove(mId) }
+                                            if (next.isNotEmpty()) {
+                                                todayMetrics = next
+                                                persistToday()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            val extraToday = todayMetrics.drop(2)
+                            if (extraToday.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    extraToday.forEach { mId ->
+                                        val def = MetricCatalog.byId(mId)
+                                        RemovableMetricPill(
+                                            title = def?.title ?: mId,
+                                            accent = palette.cyan,
+                                            onRemove = {
+                                                val next = todayMetrics.toMutableList().apply { remove(mId) }
+                                                if (next.isNotEmpty()) {
+                                                    todayMetrics = next
+                                                    persistToday()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         MetricCategory.values().forEach { category ->
                             val items = MetricCatalog.ALL.filter { it.category == category }
                             if (items.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         text = category.label.uppercase(),
                                         color = palette.textMuted,
-                                        fontSize = 9.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         items.forEach { def ->
                                             val selIndex = todayMetrics.indexOf(def.id)
                                             val selected = selIndex >= 0
-                                            val badge = if (selIndex in 0..1) "${selIndex + 1} · " else ""
-                                            FilterChip(
+                                            val slotNum = if (selIndex in 0..1) selIndex + 1 else null
+                                            val accent = if (slotNum != null) palette.emerald else palette.cyan
+                                            SelectableMetricPill(
+                                                title = def.title,
                                                 selected = selected,
+                                                slotNumber = slotNum,
+                                                accentColor = accent,
                                                 onClick = {
                                                     val next = todayMetrics.toMutableList()
                                                     if (selected) {
@@ -2341,18 +2412,7 @@ private fun CustomizeDashboardSheet(
                                                         todayMetrics = next
                                                         persistToday()
                                                     }
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = "$badge${def.shortLabel}",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = palette.bentoBlueBg,
-                                                    selectedLabelColor = palette.cyan
-                                                )
+                                                }
                                             )
                                         }
                                     }
@@ -2379,35 +2439,27 @@ private fun CustomizeDashboardSheet(
                             fontWeight = FontWeight.Bold
                         )
                         val presets = listOf(
-                            "auto" to "Auto (Resize)",
-                            "compact_2x1" to "Compact 2×1",
-                            "strip_4x1" to "Strip 4×1",
-                            "medium_4x2" to "Medium 4×2",
-                            "large_4x3" to "Large 4×3"
+                            Triple("auto", "Auto", "Resize"),
+                            Triple("compact_2x1", "Compact", "2×1"),
+                            Triple("strip_4x1", "Strip", "4×1"),
+                            Triple("medium_4x2", "Medium", "4×2"),
+                            Triple("large_4x3", "Large", "4×3")
                         )
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            presets.forEach { (key, label) ->
+                            presets.forEach { (key, title, sizeTag) ->
                                 val selected = widgetSizePreset == key
-                                FilterChip(
+                                WidgetSizePresetCard(
+                                    presetKey = key,
+                                    title = title,
+                                    sizeTag = sizeTag,
                                     selected = selected,
                                     onClick = {
                                         widgetSizePreset = key
                                         persistWidgets()
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = palette.bentoEmeraldBg,
-                                        selectedLabelColor = palette.emerald
-                                    )
+                                    }
                                 )
                             }
                         }
@@ -2509,26 +2561,115 @@ private fun CustomizeDashboardSheet(
                             }
                         }
 
+                        // Live Widget Schematic Preview (Hero Rings 1-3 + Lower Grid 4-9)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.bgCard)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "TOP HERO RINGS (1–3)",
+                                color = palette.emerald,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                widgetMetrics.take(3).forEachIndexed { idx, mId ->
+                                    val def = MetricCatalog.byId(mId)
+                                    ActiveSlotCard(
+                                        slotNumber = idx + 1,
+                                        slotLabel = "Ring ${idx + 1}",
+                                        title = def?.title ?: mId,
+                                        accent = palette.emerald,
+                                        canRemove = widgetMetrics.size > 1,
+                                        onRemove = {
+                                            val next = widgetMetrics.toMutableList().apply { remove(mId) }
+                                            if (next.isNotEmpty()) {
+                                                widgetMetrics = next
+                                                persistWidgets()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "LOWER GRID (4–9)",
+                                color = palette.cyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val gridIds = widgetMetrics.drop(3).take(6)
+                            if (!widgetShowExtraMetrics) {
+                                Text(
+                                    text = "Turn on 'Extra Metrics Grid' above to show these on your widget.",
+                                    color = palette.textMuted,
+                                    fontSize = 10.sp
+                                )
+                            } else if (gridIds.isEmpty()) {
+                                Text(
+                                    text = "Tap metrics below to add them to the lower grid.",
+                                    color = palette.textMuted,
+                                    fontSize = 10.sp
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    gridIds.forEach { mId ->
+                                        val def = MetricCatalog.byId(mId)
+                                        RemovableMetricPill(
+                                            title = def?.title ?: mId,
+                                            accent = palette.cyan,
+                                            onRemove = {
+                                                val next = widgetMetrics.toMutableList().apply { remove(mId) }
+                                                if (next.isNotEmpty()) {
+                                                    widgetMetrics = next
+                                                    persistWidgets()
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Compact lock-screen widget shows Ring 1 + next 3 metrics.",
+                                color = palette.textMuted,
+                                fontSize = 10.sp
+                            )
+                        }
+
                         MetricCategory.values().forEach { category ->
                             val items = MetricCatalog.ALL.filter { it.category == category }
                             if (items.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         text = category.label.uppercase(),
                                         color = palette.textMuted,
-                                        fontSize = 9.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
                                         items.forEach { def ->
                                             val selIndex = widgetMetrics.indexOf(def.id)
                                             val selected = selIndex >= 0
-                                            val prefix = if (selIndex in 0..2) "${selIndex + 1} · " else ""
-                                            FilterChip(
+                                            val slotNum = if (selIndex in 0..2) selIndex + 1 else null
+                                            val accent = if (slotNum != null) palette.emerald else palette.cyan
+                                            SelectableMetricPill(
+                                                title = def.title,
                                                 selected = selected,
+                                                slotNumber = slotNum,
+                                                accentColor = accent,
                                                 onClick = {
                                                     val next = widgetMetrics.toMutableList()
                                                     if (selected) {
@@ -2540,18 +2681,7 @@ private fun CustomizeDashboardSheet(
                                                         widgetMetrics = next
                                                         persistWidgets()
                                                     }
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = "$prefix${def.shortLabel}",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = if (selIndex in 0..2) palette.bentoEmeraldBg else palette.bentoBlueBg,
-                                                    selectedLabelColor = if (selIndex in 0..2) palette.emerald else palette.cyan
-                                                )
+                                                }
                                             )
                                         }
                                     }
@@ -2580,6 +2710,256 @@ private fun CustomizeDashboardSheet(
                     Text("Pin Compact Strip Widget", fontSize = 13.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SelectableMetricPill(
+    title: String,
+    selected: Boolean,
+    slotNumber: Int?,
+    accentColor: Color,
+    onClick: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) accentColor.copy(alpha = 0.22f) else palette.bgCard,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accentColor else palette.trackBg
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (selected && slotNumber != null) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(accentColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = slotNumber.toString(),
+                        color = palette.onAccentButton,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = accentColor,
+                    modifier = Modifier.size(17.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.AddCircleOutline,
+                    contentDescription = "Add",
+                    tint = palette.textMuted.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = title,
+                color = if (selected) palette.textPrimary else palette.textMuted,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveSlotCard(
+    slotNumber: Int,
+    slotLabel: String,
+    title: String,
+    accent: Color,
+    canRemove: Boolean,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.75f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = slotNumber.toString(),
+                            color = palette.onAccentButton,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = slotLabel,
+                        color = accent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (canRemove) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove $title",
+                        tint = palette.textMuted,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable(onClick = onRemove)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                lineHeight = 13.sp,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemovableMetricPill(
+    title: String,
+    accent: Color,
+    onRemove: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    Surface(
+        onClick = onRemove,
+        shape = RoundedCornerShape(999.dp),
+        color = accent.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Remove $title",
+                tint = accent,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetSizePresetCard(
+    presetKey: String,
+    title: String,
+    sizeTag: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    val accent = palette.emerald
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) accent.copy(alpha = 0.18f) else palette.bgCard,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) accent else palette.trackBg)
+    ) {
+        Column(
+            modifier = Modifier
+                .width(86.dp)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Mini grid preview representing widget shape
+            val blockColor = if (selected) accent else palette.textMuted.copy(alpha = 0.45f)
+            when (presetKey) {
+                "compact_2x1" -> Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(Modifier.size(width = 16.dp, height = 10.dp).clip(RoundedCornerShape(3.dp)).background(blockColor))
+                    Box(Modifier.size(width = 16.dp, height = 10.dp).clip(RoundedCornerShape(3.dp)).background(blockColor.copy(alpha = 0.55f)))
+                }
+                "strip_4x1" -> Box(Modifier.size(width = 44.dp, height = 10.dp).clip(RoundedCornerShape(3.dp)).background(blockColor))
+                "medium_4x2" -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(3) { Box(Modifier.size(width = 13.dp, height = 8.dp).clip(RoundedCornerShape(2.dp)).background(blockColor)) }
+                    }
+                    Box(Modifier.size(width = 43.dp, height = 6.dp).clip(RoundedCornerShape(2.dp)).background(blockColor.copy(alpha = 0.55f)))
+                }
+                "large_4x3" -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(3) { Box(Modifier.size(width = 13.dp, height = 7.dp).clip(RoundedCornerShape(2.dp)).background(blockColor)) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        repeat(3) { Box(Modifier.size(width = 13.dp, height = 6.dp).clip(RoundedCornerShape(2.dp)).background(blockColor.copy(alpha = 0.7f))) }
+                    }
+                    Box(Modifier.size(width = 43.dp, height = 5.dp).clip(RoundedCornerShape(2.dp)).background(blockColor.copy(alpha = 0.45f)))
+                }
+                else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(Modifier.size(width = 24.dp, height = 14.dp).clip(RoundedCornerShape(3.dp)).background(blockColor))
+                    Box(Modifier.size(width = 10.dp, height = 14.dp).clip(RoundedCornerShape(3.dp)).background(blockColor.copy(alpha = 0.45f)))
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (selected) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(12.dp))
+                }
+                Text(
+                    text = title,
+                    color = if (selected) palette.textPrimary else palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = sizeTag,
+                color = if (selected) accent else palette.textMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }

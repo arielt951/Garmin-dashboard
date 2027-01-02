@@ -88,7 +88,7 @@ class GarminFullWidget : GlanceAppWidget() {
                     ringColor = MetricCatalog.resolveAccent(reading.accentKey, c),
                     trackColor = c.trackBg,
                     valueText = reading.compactValue,
-                    subText = reading.def.shortLabel,
+                    subText = "",
                     sizeDp = 52f,
                     strokeDp = 5.2f
                 )

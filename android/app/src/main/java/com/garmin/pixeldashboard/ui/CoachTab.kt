@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -883,11 +886,11 @@ private fun RunStepRow(index: Int, step: RunWorkoutStep) {
         else -> palette.textSecondary
     }
     val typeTag = when (step.type.lowercase()) {
-        "warmup" -> "WU"
-        "interval" -> "INT"
-        "recovery" -> "REC"
-        "cooldown" -> "CD"
-        else -> "S$index"
+        "warmup" -> "Warmup"
+        "interval" -> "Interval"
+        "recovery" -> "Recovery"
+        "cooldown" -> "Cooldown"
+        else -> "Step $index"
     }
     val hasNote = step.notes.isNotBlank()
 
@@ -925,7 +928,7 @@ private fun RunStepRow(index: Int, step: RunWorkoutStep) {
                 CoachBadge(text = "$pace", color = stepColor, bg = palette.bgTile)
             }
             step.targetHrZone?.let { z ->
-                CoachBadge(text = "Z$z", color = palette.emerald, bg = palette.bgTile)
+                CoachBadge(text = "Zone $z", color = palette.emerald, bg = palette.bgTile)
             }
             if (hasNote) {
                 Icon(
@@ -1048,6 +1051,7 @@ private fun SuggestedStrengthCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StrengthBlockSection(block: StrengthBlock, blockIndex: Int) {
     val palette = LocalAppColors.current
@@ -1102,25 +1106,37 @@ private fun StrengthBlockSection(block: StrengthBlock, blockIndex: Int) {
         }
         block.exercises.forEach { ex ->
             var expanded by remember(ex.name) { mutableStateOf(false) }
+            val guide = remember(ex.name, ex.garminQuery) {
+                ExerciseIllustrations.resolve(ex.name, ex.garminQuery)
+            }
+            val effortText = ex.rpe.replace("RPE", "Effort", ignoreCase = true).trim()
             val cue = listOfNotNull(
-                ex.rpe.takeIf { it.isNotBlank() },
+                effortText.takeIf { it.isNotBlank() }?.let { if (it.startsWith("Effort", true)) it else "Effort $it" },
                 ex.notes.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
-            val hasCue = cue.isNotBlank()
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(palette.bgTile.copy(alpha = 0.55f))
-                    .clickable(enabled = hasCue) { expanded = !expanded }
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.bgTile.copy(alpha = 0.65f))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 9.dp, vertical = 8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Image(
+                        painter = painterResource(id = guide.drawableRes),
+                        contentDescription = ex.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFF181C22))
+                    )
                     Text(
                         text = ex.name,
                         color = palette.textPrimary,
@@ -1130,34 +1146,84 @@ private fun StrengthBlockSection(block: StrengthBlock, blockIndex: Int) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.width(6.dp))
                     CoachBadge(
                         text = ex.prescriptionText(),
                         color = palette.cyan,
                         bg = palette.bgTile
                     )
-                    if (hasCue) {
-                        Spacer(Modifier.width(2.dp))
-                        Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Hide exercise guide" else "Show exercise guide",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
                 AnimatedVisibility(
-                    visible = expanded && hasCue,
+                    visible = expanded,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {
-                    Text(
-                        text = cue,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Image(
+                            painter = painterResource(id = guide.drawableRes),
+                            contentDescription = "${ex.name} illustration",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(108.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF181C22))
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            CoachBadge(
+                                text = guide.movementPattern,
+                                color = palette.amber,
+                                bg = palette.bgPill
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                guide.targetMuscles.forEach { muscle ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(palette.bentoEmeraldBg)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = muscle,
+                                            color = palette.emerald,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = guide.formCue,
+                                color = palette.textPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                            if (cue.isNotBlank()) {
+                                Text(
+                                    text = cue,
+                                    color = palette.textSecondary,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -34,24 +34,24 @@ data class MetricReading(
 object MetricCatalog {
 
     val ALL: List<MetricDef> = listOf(
-        MetricDef("readiness", "Training Readiness", "RDY", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "/100"),
-        MetricDef("body_battery", "Body Battery", "BB", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "/100"),
-        MetricDef("vo2_max", "VO2 Max", "VO2", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "ml/kg"),
-        MetricDef("load_ratio", "Load Ratio (ACWR)", "ACWR", MetricCategory.LOAD, DeepLinks.SECTION_LOAD),
-        MetricDef("hrv", "HRV Nightly", "HRV", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "ms"),
-        MetricDef("sleep_score", "Sleep Score", "SLP", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "/100"),
-        MetricDef("resting_hr", "Resting HR", "RHR", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "bpm"),
-        MetricDef("stress", "Avg Stress", "STR", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "/100"),
-        MetricDef("endurance_score", "Endurance Score", "END", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX),
-        MetricDef("hill_score", "Hill Score", "HILL", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "/100"),
-        MetricDef("steps", "Steps", "STP", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS),
-        MetricDef("recovery_hours", "Recovery Time", "REC", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "h"),
-        MetricDef("lt_pace", "Lactate Threshold", "LT", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "/km"),
-        MetricDef("running_ftp", "Running FTP", "FTP", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "W"),
-        MetricDef("fitness_age", "Fitness Age", "AGE", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "yrs"),
-        MetricDef("training_status", "Training Status", "STS", MetricCategory.LOAD, DeepLinks.SECTION_LOAD),
-        MetricDef("intensity_mins", "Intensity Mins", "MIN", MetricCategory.LOAD, DeepLinks.SECTION_LOAD, "m"),
-        MetricDef("active_calories", "Active Calories", "CAL", MetricCategory.LOAD, DeepLinks.SECTION_SENSORS, "kcal")
+        MetricDef("readiness", "Training Readiness", "Readiness", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "/100"),
+        MetricDef("body_battery", "Body Battery", "Battery", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "/100"),
+        MetricDef("vo2_max", "Cardio Fitness", "Fitness", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "ml/kg"),
+        MetricDef("load_ratio", "Training Load Ratio", "Load Ratio", MetricCategory.LOAD, DeepLinks.SECTION_LOAD),
+        MetricDef("hrv", "Heart Rate Variability", "Variability", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "ms"),
+        MetricDef("sleep_score", "Sleep Score", "Sleep", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "/100"),
+        MetricDef("resting_hr", "Resting Heart Rate", "Resting", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "bpm"),
+        MetricDef("stress", "Daily Stress", "Stress", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS, "/100"),
+        MetricDef("endurance_score", "Endurance Score", "Endurance", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX),
+        MetricDef("hill_score", "Hill Score", "Hills", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "/100"),
+        MetricDef("steps", "Daily Steps", "Steps", MetricCategory.SENSORS, DeepLinks.SECTION_SENSORS),
+        MetricDef("recovery_hours", "Recovery Time", "Recovery", MetricCategory.RECOVERY, DeepLinks.SECTION_READINESS, "h"),
+        MetricDef("lt_pace", "Threshold Pace", "Threshold", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "/km"),
+        MetricDef("running_ftp", "Running Power", "Power", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "W"),
+        MetricDef("fitness_age", "Fitness Age", "Fit Age", MetricCategory.FITNESS, DeepLinks.SECTION_VO2MAX, "yrs"),
+        MetricDef("training_status", "Training Status", "Status", MetricCategory.LOAD, DeepLinks.SECTION_LOAD),
+        MetricDef("intensity_mins", "Intensity Minutes", "Minutes", MetricCategory.LOAD, DeepLinks.SECTION_LOAD, "m"),
+        MetricDef("active_calories", "Active Calories", "Calories", MetricCategory.LOAD, DeepLinks.SECTION_SENSORS, "kcal")
     )
 
     private val BY_ID: Map<String, MetricDef> = ALL.associateBy { it.id }
@@ -113,7 +113,7 @@ object MetricCatalog {
         }
         val recPart = r.recoveryHours?.let { "${it.toInt()}h recovery" }
         val sleepPart = r.sleepFactorPercent?.let { "sleep factor $it%" }
-        val acwrPart = r.acwrFactorPercent?.let { "ACWR factor $it%" }
+        val acwrPart = r.acwrFactorPercent?.let { "load ratio factor $it%" }
         val details = listOfNotNull(recPart, sleepPart, acwrPart).joinToString(" · ")
         val insight = if (score != null) {
             "Readiness $score (${r.level.replace('_', ' ')}). " +
@@ -125,7 +125,7 @@ object MetricCatalog {
             def = def,
             primaryValue = score?.toString() ?: "--",
             compactValue = score?.toString() ?: "--",
-            subtitle = r.recoveryHours?.let { "${it.toInt()}h recov" }
+            subtitle = r.recoveryHours?.let { "${it.toInt()}h recovery" }
                 ?: r.level.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
             tapInsight = insight,
             progress = score?.let { (it / 100f).coerceIn(0f, 1f) },
@@ -161,7 +161,7 @@ object MetricCatalog {
             def = def,
             primaryValue = bb?.toString() ?: "--",
             compactValue = bb?.toString() ?: "--",
-            subtitle = sen.bodyBatteryCharged?.let { "+$it chg" } ?: "Energy reserve",
+            subtitle = sen.bodyBatteryCharged?.let { "+$it charged" } ?: "Energy reserve",
             tapInsight = insight,
             progress = bb?.let { (it / 100f).coerceIn(0f, 1f) },
             accentKey = accent
@@ -183,15 +183,15 @@ object MetricCatalog {
         }
         val race5k = f.racePredictions?.time5k?.let { " Projected 5K: $it." } ?: ""
         val insight = if (vo2 != null) {
-            "VO2 Max is $display ml/kg/min, $trendWord.$race5k"
+            "Cardio Fitness is $display ml/kg/min, $trendWord.$race5k"
         } else {
-            "Run outdoors with GPS and HR to generate a VO2 Max estimate."
+            "Run outdoors with GPS and heart rate to generate a Cardio Fitness estimate."
         }
         return MetricReading(
             def = def,
             primaryValue = if (vo2 != null) "$display $trend" else "--",
             compactValue = compact,
-            subtitle = "Aerobic cap · $trend",
+            subtitle = "Aerobic capacity · $trend",
             tapInsight = insight,
             progress = vo2?.let { ((it.toFloat() - 25f) / 45f).coerceIn(0.1f, 1f) },
             accentKey = if (vo2 != null) "violet" else "muted"
@@ -216,9 +216,9 @@ object MetricCatalog {
             " Optimal band: ${ts.optimalMin}–${ts.optimalMax}."
         } else ""
         val insight = if (ratio != null) {
-            "ACWR is $formatted (${ts.acwrStatus.replace('_', ' ')}).$loadDetail$optDetail"
+            "Load Ratio is $formatted (${ts.acwrStatus.replace('_', ' ')}).$loadDetail$optDetail"
         } else {
-            "Acute-to-chronic workload ratio updates once Garmin records recent training load."
+            "Training Load Ratio updates once Garmin records recent training load."
         }
         return MetricReading(
             def = def,
@@ -246,13 +246,13 @@ object MetricCatalog {
         val baseline = if (rd.hrvBaselineLow != null && rd.hrvBaselineHigh != null) {
             " Baseline ${rd.hrvBaselineLow}–${rd.hrvBaselineHigh} ms."
         } else ""
-        val wkPart = avg?.let { " 7d avg $it ms." } ?: ""
+        val wkPart = avg?.let { " 7-day avg $it ms." } ?: ""
         val insight = if (value != null) {
-            val label = if (last != null) "Last night HRV $last ms" else "Weekly avg HRV $avg ms"
+            val label = if (last != null) "Last night Heart Rate Variability $last ms" else "Weekly average Heart Rate Variability $avg ms"
             val stTxt = if (status.isNotBlank()) " ($status)" else ""
             "$label$stTxt.$wkPart$baseline"
         } else {
-            "Overnight HRV is unavailable. Wear your watch to sleep for baseline tracking."
+            "Overnight Heart Rate Variability is unavailable. Wear your watch to sleep for baseline tracking."
         }
         val progress = if (value != null && rd.hrvBaselineLow != null && rd.hrvBaselineHigh != null && rd.hrvBaselineHigh > rd.hrvBaselineLow) {
             ((value - rd.hrvBaselineLow).toFloat() / (rd.hrvBaselineHigh - rd.hrvBaselineLow).toFloat()).coerceIn(0.08f, 1f)
@@ -313,14 +313,14 @@ object MetricCatalog {
         val cmp = if (rhr != null && avg7 != null) {
             val diff = rhr - avg7
             when {
-                diff == 0 -> "Matching 7d avg ($avg7 bpm)."
-                diff > 0 -> "+$diff bpm above 7d avg ($avg7 bpm) — monitor fatigue."
-                else -> "${diff} bpm below 7d avg ($avg7 bpm) — well recovered."
+                diff == 0 -> "Matching 7-day average ($avg7 bpm)."
+                diff > 0 -> "+$diff bpm above 7-day average ($avg7 bpm) — monitor fatigue."
+                else -> "${diff} bpm below 7-day average ($avg7 bpm) — well recovered."
             }
         } else ""
         val minPart = sen.minHr?.let { " Overnight low: $it bpm." } ?: ""
         val insight = if (rhr != null) {
-            "Resting HR $rhr bpm. $cmp$minPart".trim()
+            "Resting Heart Rate $rhr bpm. $cmp$minPart".trim()
         } else {
             "Resting heart rate unavailable until daily watch sync completes."
         }
@@ -328,7 +328,7 @@ object MetricCatalog {
             def = def,
             primaryValue = rhr?.let { "$it bpm" } ?: "--",
             compactValue = rhr?.toString() ?: "--",
-            subtitle = avg7?.let { "7d avg $it" } ?: "Daily low",
+            subtitle = avg7?.let { "7-day $it" } ?: "Daily low",
             tapInsight = insight,
             progress = rhr?.let { (1f - ((it - 38f) / 48f)).coerceIn(0.1f, 1f) },
             accentKey = accent
@@ -355,7 +355,7 @@ object MetricCatalog {
             }
             "Average stress is $stress/100 ($band).$peak"
         } else {
-            "All-day HRV stress average is not yet available."
+            "All-day stress average is not yet available."
         }
         return MetricReading(
             def = def,
@@ -416,7 +416,7 @@ object MetricCatalog {
             primaryValue = score?.toString() ?: "--",
             compactValue = score?.toString() ?: "--",
             subtitle = if (f.hillStrengthScore != null && f.hillEnduranceScore != null) {
-                "S${f.hillStrengthScore} · E${f.hillEnduranceScore}"
+                "Power ${f.hillStrengthScore} · Stay ${f.hillEnduranceScore}"
             } else "Climb index",
             tapInsight = insight,
             progress = score?.let { (it / 100f).coerceIn(0.08f, 1f) },
@@ -495,11 +495,11 @@ object MetricCatalog {
                 String.format(Locale.US, "%d:%02d /km", m, rem)
             }
         val compact = raw?.replace(" /km", "")?.replace("/km", "") ?: "--"
-        val hrPart = f.ltHrBpm?.let { " at $it bpm LT HR." } ?: "."
+        val hrPart = f.ltHrBpm?.let { " at $it bpm threshold heart rate." } ?: "."
         val insight = if (raw != null) {
-            "Lactate threshold pace is $raw$hrPart Sustainable for roughly an hour of hard racing."
+            "Threshold pace is $raw$hrPart Sustainable for roughly an hour of hard racing."
         } else {
-            "Run a threshold effort with a chest strap or optical HR to detect LT pace."
+            "Run a threshold effort with heart rate tracking to detect threshold pace."
         }
         val progress = f.ltPaceSecPerKm?.let { sec ->
             // 3:00 (180s) -> 1.0, 7:00 (420s) -> 0.1
@@ -509,7 +509,7 @@ object MetricCatalog {
             def = def,
             primaryValue = raw ?: "--",
             compactValue = compact,
-            subtitle = f.ltHrBpm?.let { "LT HR $it bpm" } ?: "Threshold pace",
+            subtitle = f.ltHrBpm?.let { "$it bpm" } ?: "Threshold pace",
             tapInsight = insight,
             progress = progress,
             accentKey = if (raw != null) "amber" else "muted"
@@ -521,9 +521,9 @@ object MetricCatalog {
         val ftp = f.runningFtpWatts
         val p2w = f.powerToWeight?.let { String.format(Locale.US, "%.2f W/kg", it) }
         val insight = if (ftp != null) {
-            "Running FTP is $ftp W" + (if (p2w != null) " ($p2w power-to-weight)." else ".")
+            "Running Power is $ftp W" + (if (p2w != null) " ($p2w power-to-weight)." else ".")
         } else {
-            "Running FTP requires compatible watch power tracking during outdoor runs."
+            "Running Power requires compatible watch power tracking during outdoor runs."
         }
         return MetricReading(
             def = def,
@@ -564,7 +564,7 @@ object MetricCatalog {
         val insight = if (fitText != null) {
             "Fitness age is $fitText. $delta$ach".trim()
         } else {
-            "Fitness age updates once Garmin has VO2 Max, RHR, and vigorous activity data."
+            "Fitness age updates once Garmin has Cardio Fitness, Resting Heart Rate, and vigorous activity data."
         }
         return MetricReading(
             def = def,
@@ -601,7 +601,7 @@ object MetricCatalog {
             else -> raw.take(4).uppercase()
         }
         val loadPart = ts.acuteLoad?.let { " Acute load $it" } ?: ""
-        val acwrPart = ts.loadRatio?.let { String.format(Locale.US, " (ACWR %.2f)", it) } ?: ""
+        val acwrPart = ts.loadRatio?.let { String.format(Locale.US, " (load ratio %.2f)", it) } ?: ""
         val insight = "Training status: $raw.$loadPart$acwrPart."
         return MetricReading(
             def = def,
@@ -655,7 +655,7 @@ object MetricCatalog {
             def = def,
             primaryValue = active?.let { "${String.format(Locale.US, "%,d", it)}" } ?: "--",
             compactValue = compact,
-            subtitle = sen.totalCalories?.let { "Tot ${String.format(Locale.US, "%,d", it)}" } ?: "Active kcal",
+            subtitle = sen.totalCalories?.let { "Total ${String.format(Locale.US, "%,d", it)}" } ?: "Active kcal",
             tapInsight = insight,
             progress = active?.let { (it / 1000f).coerceIn(0.05f, 1f) },
             accentKey = if (active != null) "coral" else "muted"

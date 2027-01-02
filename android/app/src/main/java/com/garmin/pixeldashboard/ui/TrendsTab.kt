@@ -106,7 +106,7 @@ fun TrendsTabContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val ranges = listOf("7d" to "7D", "30d" to "30D", "12m" to "12M")
+            val ranges = listOf("7d" to "7 Days", "30d" to "30 Days", "12m" to "12 Months")
             ranges.forEach { (key, label) ->
                 val selected = selectedRange == key
                 Box(
@@ -214,32 +214,32 @@ fun TrendsTabContent(
     val kpis = report.kpis
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TrendKpiTile(
-            label = "Run volume",
+            label = "Run Volume",
             value = "${formatAxisValue(kpis.totalRunKm.toFloat())} km",
             explanation = "${kpis.totalRuns} runs · best pace ${kpis.bestRunPace ?: "—"}",
             accent = palette.cyan,
             modifier = Modifier.weight(1f)
         )
         TrendKpiTile(
-            label = "Strength & load",
+            label = "Strength & Load",
             value = "${kpis.totalStrengthSessions} lifts",
-            explanation = "Load ${kpis.totalActivityLoad} · ${kpis.activeDays}d active",
+            explanation = "Load ${kpis.totalActivityLoad} · ${kpis.activeDays} days active",
             accent = palette.amber,
             modifier = Modifier.weight(1f)
         )
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TrendKpiTile(
-            label = "Avg HRV",
+            label = "Heart Rate Variability",
             value = kpis.avgHrv?.let { "${it.roundToInt()} ms" } ?: "--",
-            explanation = "Peak Body Battery avg ${kpis.avgBodyBatteryHigh?.roundToInt() ?: "--"}",
+            explanation = "Peak Body Battery average ${kpis.avgBodyBatteryHigh?.roundToInt() ?: "--"}",
             accent = palette.emerald,
             modifier = Modifier.weight(1f)
         )
         TrendKpiTile(
-            label = "Avg sleep",
+            label = "Sleep Score",
             value = kpis.avgSleepScore?.let { "${it.roundToInt()}" } ?: "--",
-            explanation = "Score /100 · Avg stress ${kpis.avgStress?.roundToInt() ?: "--"}",
+            explanation = "Score /100 · Average Stress ${kpis.avgStress?.roundToInt() ?: "--"}",
             accent = palette.violet,
             modifier = Modifier.weight(1f)
         )
@@ -705,7 +705,7 @@ private fun RecoveryOverlayChartCard(
                     selected = showBb && hasBb,
                     onClick = { showBb = !showBb },
                     leadingIcon = { MetricDot(palette.cyan, showBb && hasBb) },
-                    label = { Text(if (hasBb) "BB" else "BB —", fontSize = 10.sp) }
+                    label = { Text(if (hasBb) "Body Battery" else "Body Battery —", fontSize = 10.sp) }
                 )
                 FilterChip(
                     selected = showStress && hasStress,
@@ -717,7 +717,7 @@ private fun RecoveryOverlayChartCard(
                     selected = showHrv && hasHrv,
                     onClick = { showHrv = !showHrv },
                     leadingIcon = { MetricDot(palette.violet, showHrv && hasHrv) },
-                    label = { Text(if (hasHrv) "HRV" else "HRV —", fontSize = 10.sp) }
+                    label = { Text(if (hasHrv) "Variability" else "Variability —", fontSize = 10.sp) }
                 )
                 FilterChip(
                     selected = showSleep && hasSleep,

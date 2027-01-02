@@ -123,25 +123,25 @@ private fun ReadinessDetailContent(snapshot: DashboardSnapshot) {
 
     SectionSubhead("CONTRIBUTING FACTORS")
     FactorRow("Recovery Time", r.recoveryFactorPercent, r.recoveryFactorFeedback)
-    FactorRow("Training Load (ACWR)", r.acwrFactorPercent, r.acwrFactorFeedback)
+    FactorRow("Training Load Ratio", r.acwrFactorPercent, r.acwrFactorFeedback)
     FactorRow("Sleep Score", r.sleepFactorPercent, r.sleepFactorFeedback)
     FactorRow("Sleep History", r.sleepHistoryFactorPercent, r.sleepHistoryFactorFeedback)
-    FactorRow("HRV Status", r.hrvFactorPercent, r.hrvFactorFeedback)
+    FactorRow("Heart Rate Variability", r.hrvFactorPercent, r.hrvFactorFeedback)
     FactorRow("Stress History", r.stressHistoryFactorPercent, r.stressHistoryFactorFeedback)
 
     HorizontalDivider(color = palette.trackBg)
-    SectionSubhead("OVERNIGHT SLEEP & HRV")
+    SectionSubhead("OVERNIGHT SLEEP & VARIABILITY")
     KeyValueRow("Sleep Score", rec.sleepScore?.toString() ?: "No overnight data")
     KeyValueRow("Sleep Duration", rec.sleepDurationHours?.let { "${it} hrs (${rec.sleepQualifier ?: "--"})" } ?: "--")
-    KeyValueRow("HRV Status", rec.hrvStatus ?: "No overnight data")
+    KeyValueRow("Heart Rate Variability Status", rec.hrvStatus ?: "No overnight data")
     KeyValueRow(
-        "HRV Night / 7d Avg",
+        "Variability (Night / 7-Day Avg)",
         if (rec.hrvLastNight != null || rec.hrvWeeklyAvg != null)
             "${rec.hrvLastNight ?: "--"} ms / ${rec.hrvWeeklyAvg ?: "--"} ms"
         else "--"
     )
     if (rec.hrvBaselineLow != null && rec.hrvBaselineHigh != null) {
-        KeyValueRow("HRV Balanced Range", "${rec.hrvBaselineLow}–${rec.hrvBaselineHigh} ms")
+        KeyValueRow("Balanced Variability Range", "${rec.hrvBaselineLow}–${rec.hrvBaselineHigh} ms")
     }
 }
 
@@ -154,12 +154,12 @@ private fun Vo2MaxDetailContent(snapshot: DashboardSnapshot) {
         "down" -> "Declining ↓"
         else -> "Steady →"
     }
-    SheetHeader("VO2 Max & Fitness Profile", "${f.vo2Max ?: "--"} · $trendLabel", palette.violet)
+    SheetHeader("Cardio Fitness Profile", "${f.vo2Max ?: "--"} · $trendLabel", palette.violet)
 
-    SectionSubhead("LACTATE THRESHOLD & POWER")
-    KeyValueRow("LT Pace", f.ltPaceDisplay ?: "--")
-    KeyValueRow("LT Heart Rate", f.ltHrBpm?.let { "$it bpm" } ?: "--")
-    KeyValueRow("Running FTP", f.runningFtpWatts?.let { "$it W" } ?: "--")
+    SectionSubhead("THRESHOLD & RUNNING POWER")
+    KeyValueRow("Threshold Pace", f.ltPaceDisplay ?: "--")
+    KeyValueRow("Threshold Heart Rate", f.ltHrBpm?.let { "$it bpm" } ?: "--")
+    KeyValueRow("Running Power", f.runningFtpWatts?.let { "$it W" } ?: "--")
     KeyValueRow("Power-to-Weight", f.powerToWeight?.let { "$it W/kg" } ?: "--")
 
     HorizontalDivider(color = palette.trackBg)
@@ -182,7 +182,7 @@ private fun Vo2MaxDetailContent(snapshot: DashboardSnapshot) {
         "Hill Score",
         f.hillScore?.let {
             val detail = if (f.hillStrengthScore != null || f.hillEnduranceScore != null)
-                " (Str ${f.hillStrengthScore ?: "--"} · End ${f.hillEnduranceScore ?: "--"})"
+                " (Strength ${f.hillStrengthScore ?: "--"} · Endurance ${f.hillEnduranceScore ?: "--"})"
             else ""
             "$it$detail"
         } ?: "--"
@@ -210,8 +210,8 @@ private fun SensorsDetailContent(snapshot: DashboardSnapshot) {
 
     HorizontalDivider(color = palette.trackBg)
     SectionSubhead("HEART RATE & STRESS")
-    KeyValueRow("Resting HR (Today / 7d Avg)", "${s.restingHr ?: "--"} bpm / ${s.rhr7dAvg ?: "--"} bpm")
-    KeyValueRow("Daily HR Range (Min / Max)", "${s.minHr ?: "--"} – ${s.maxHr ?: "--"} bpm")
+    KeyValueRow("Resting Heart Rate (Today / 7-Day Avg)", "${s.restingHr ?: "--"} bpm / ${s.rhr7dAvg ?: "--"} bpm")
+    KeyValueRow("Daily Heart Rate Range (Min / Max)", "${s.minHr ?: "--"} – ${s.maxHr ?: "--"} bpm")
     KeyValueRow("Stress (Avg / Peak)", "${s.stressAvg ?: "--"} / ${s.maxStress ?: "--"}")
 
     HorizontalDivider(color = palette.trackBg)
@@ -244,7 +244,7 @@ private fun LoadDetailContent(
 
     SheetHeader(
         "Training Status & Load",
-        "${ts.status} · ACWR ${ts.loadRatio ?: "--"} (${ts.acwrStatus})",
+        "${ts.status} · Load Ratio ${ts.loadRatio ?: "--"} (${ts.acwrStatus})",
         palette.statusColor(ts.status)
     )
 
@@ -258,8 +258,8 @@ private fun LoadDetailContent(
     InfoCallout(title = "Load Focus: ${lf.feedback.replace("_", " ")}", body = loadHint, accent = palette.emerald)
 
     SectionSubhead("ACUTE vs CHRONIC LOAD")
-    KeyValueRow("Acute Load (7d)", ts.acuteLoad?.toString() ?: "--")
-    KeyValueRow("Chronic Load (28d)", ts.chronicLoad?.toString() ?: "--")
+    KeyValueRow("Acute Load (7-Day)", ts.acuteLoad?.toString() ?: "--")
+    KeyValueRow("Chronic Load (28-Day)", ts.chronicLoad?.toString() ?: "--")
     KeyValueRow("Optimal Chronic Window", "${ts.optimalMin ?: "--"} – ${ts.optimalMax ?: "--"}")
 
     HorizontalDivider(color = palette.trackBg)
@@ -294,7 +294,7 @@ private fun RunDetailContent(
     }
 
     SectionSubhead("PERFORMANCE & TRAINING EFFECT")
-    KeyValueRow("Training Effect", run.aerobicTe?.let { "Aero $it · Anaero ${run.anaerobicTe ?: 0.0} (${run.trainingEffectLabel ?: "--"})" } ?: "--")
+    KeyValueRow("Training Effect", run.aerobicTe?.let { "Aerobic $it · Anaerobic ${run.anaerobicTe ?: 0.0} (${run.trainingEffectLabel ?: "--"})" } ?: "--")
     KeyValueRow("Exercise Load", run.activityLoad?.toString() ?: "--")
     KeyValueRow("Heart Rate (Avg / Max)", "${run.avgHrBpm ?: "--"} / ${run.maxHrBpm ?: "--"} bpm")
     KeyValueRow("Elevation (Gain / Loss)", "+${run.elevationGainM ?: "--"} m / -${run.elevationLossM ?: "--"} m")
