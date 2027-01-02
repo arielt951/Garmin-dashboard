@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.LoadBand
+import com.garmin.pixeldashboard.data.MetricCatalog
 import com.garmin.pixeldashboard.widget.DeepLinks
 import com.garmin.pixeldashboard.widget.LocalAppColors
 
@@ -65,7 +66,26 @@ fun MetricDetailSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            when (section) {
+            val isMetricDeepLink = section.startsWith("metric:")
+            val effectiveSection = if (isMetricDeepLink) {
+                val metricId = section.removePrefix("metric:")
+                val reading = MetricCatalog.read(metricId, snapshot)
+                val accent = MetricCatalog.resolveAccent(reading.accentKey, palette)
+                MetricInsightHeroCard(
+                    title = reading.def.title,
+                    value = reading.primaryValue,
+                    subtitle = reading.subtitle,
+                    insight = reading.tapInsight,
+                    progress = reading.progress,
+                    accent = accent
+                )
+                HorizontalDivider(color = palette.trackBg)
+                reading.def.detailSection
+            } else {
+                section
+            }
+
+            when (effectiveSection) {
                 DeepLinks.SECTION_READINESS -> ReadinessDetailContent(snapshot)
                 DeepLinks.SECTION_VO2MAX -> Vo2MaxDetailContent(snapshot)
                 DeepLinks.SECTION_SENSORS -> SensorsDetailContent(snapshot)
@@ -270,7 +290,7 @@ private fun RunDetailContent(
     SheetHeader("Latest Run · ${run.shortDate()}", run.summaryLine(), palette.cyan)
 
     run.resolvedGarminUrl()?.let { url ->
-        OpenGarminButton(label = "Open Run in Garmin Connect", onClick = { onOpenGarminUrl(url) })
+        OpenGarminButton(label = "Open Garmin Connect App", onClick = { onOpenGarminUrl(url) })
     }
 
     SectionSubhead("PERFORMANCE & TRAINING EFFECT")
@@ -323,7 +343,7 @@ private fun StrengthDetailContent(
     )
 
     lift.resolvedGarminUrl()?.let { url ->
-        OpenGarminButton(label = "Open Strength in Garmin Connect", onClick = { onOpenGarminUrl(url) })
+        OpenGarminButton(label = "Open Garmin Connect App", onClick = { onOpenGarminUrl(url) })
     }
 
     SectionSubhead("SESSION SUMMARY")
@@ -359,6 +379,75 @@ private fun StrengthDetailContent(
             ) {
                 Text("#${s.setNumber}  ${s.exercise}", color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 Text("${s.reps}r · ${s.weightDisplay()} · ${s.durationSeconds}s", color = palette.textSecondary, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricInsightHeroCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    insight: String,
+    progress: Float?,
+    accent: Color
+) {
+    val palette = LocalAppColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.bgTile)
+            .padding(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title.uppercase(),
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Text(
+                    text = value,
+                    color = palette.textPrimary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = accent,
+                    trackColor = palette.trackBg
+                )
+            }
+            if (insight.isNotBlank()) {
+                Text(
+                    text = insight,
+                    color = palette.textSecondary,
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
             }
         }
     }

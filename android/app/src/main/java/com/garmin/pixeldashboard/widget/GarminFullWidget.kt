@@ -38,54 +38,62 @@ import com.garmin.pixeldashboard.R
 import com.garmin.pixeldashboard.data.DashboardConfig
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.DashboardStore
+import com.garmin.pixeldashboard.data.MetricCatalog
+import com.garmin.pixeldashboard.data.MetricReading
 
 class GarminFullWidget : GlanceAppWidget() {
 
     override val sizeMode: SizeMode = SizeMode.Exact
 
+    private data class RenderedRing(
+        val reading: MetricReading,
+        val bitmap: Bitmap
+    )
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = DashboardStore.getState(context)
         val snapshot = state.snapshot ?: DashboardSnapshot.samplePlaceholder()
+        val config = state.config
         val isDemo = state.snapshot == null
         val c = WidgetCanvasDrawables.resolvedColors(context)
 
-        // Pre-render crisp high-DPI Material You ring gauges & optimal load bar
-        val rdyScore = snapshot.readiness.score
-        val rdyRing = WidgetCanvasDrawables.renderRingBitmap(
-            context = context,
-            progressFraction = ((rdyScore ?: 0) / 100f).coerceIn(0f, 1f),
-            ringColor = c.readinessColor(rdyScore),
-            trackColor = c.trackBg,
-            valueText = rdyScore?.toString() ?: "--",
-            subText = "RDY",
-            sizeDp = 54f,
-            strokeDp = 5.5f
-        )
+        val selectedIds = config.widgetMetrics
+            .filter { MetricCatalog.byId(it) != null }
+            .distinct()
+            .ifEmpty { MetricCatalog.DEFAULT_WIDGET_METRICS }
 
-        val vo2Val = snapshot.fitness.vo2Max
-        val vo2Fraction = if (vo2Val != null) ((vo2Val.toFloat() - 25f) / 45f).coerceIn(0.15f, 1f) else 0f
-        val vo2Ring = WidgetCanvasDrawables.renderRingBitmap(
-            context = context,
-            progressFraction = vo2Fraction,
-            ringColor = c.violet,
-            trackColor = c.trackBg,
-            valueText = vo2Val?.toString() ?: "--",
-            subText = "VO2 ${snapshot.fitness.vo2TrendSymbol()}",
-            sizeDp = 54f,
-            strokeDp = 5.5f
-        )
+        val readings = selectedIds.map { MetricCatalog.read(it, snapshot) }
+        val ringReadings = readings.take(3)
+        val extraReadings = readings.drop(3).take(6)
 
-        val bbVal = snapshot.sensors.bodyBattery
-        val bbRing = WidgetCanvasDrawables.renderRingBitmap(
-            context = context,
-            progressFraction = ((bbVal ?: 0) / 100f).coerceIn(0f, 1f),
-            ringColor = c.cyan,
-            trackColor = c.trackBg,
-            valueText = bbVal?.toString() ?: "--",
-            subText = "BB",
-            sizeDp = 54f,
-            strokeDp = 5.5f
-        )
+        val heroCompactRing = readings.first().let { hero ->
+            WidgetCanvasDrawables.renderRingBitmap(
+                context = context,
+                progressFraction = (hero.progress ?: 0.7f).coerceIn(0f, 1f),
+                ringColor = MetricCatalog.resolveAccent(hero.accentKey, c),
+                trackColor = c.trackBg,
+                valueText = hero.compactValue,
+                subText = "",
+                sizeDp = 40f,
+                strokeDp = 4.2f
+            )
+        }
+
+        val topRings = ringReadings.map { reading ->
+            RenderedRing(
+                reading = reading,
+                bitmap = WidgetCanvasDrawables.renderRingBitmap(
+                    context = context,
+                    progressFraction = (reading.progress ?: 0.7f).coerceIn(0f, 1f),
+                    ringColor = MetricCatalog.resolveAccent(reading.accentKey, c),
+                    trackColor = c.trackBg,
+                    valueText = reading.compactValue,
+                    subText = reading.def.shortLabel,
+                    sizeDp = 52f,
+                    strokeDp = 5.2f
+                )
+            )
+        }
 
         val loadBar = WidgetCanvasDrawables.renderOptimalLoadBarBitmap(
             context = context,
@@ -102,14 +110,26 @@ class GarminFullWidget : GlanceAppWidget() {
         provideContent {
             FullDashboardWidgetContent(
                 snapshot = snapshot,
-                config = state.config,
+                config = config,
                 isDemo = isDemo,
                 lastError = state.lastError,
-                rdyRing = rdyRing,
-                vo2Ring = vo2Ring,
-                bbRing = bbRing,
+                heroCompactRing = heroCompactRing,
+                topRings = topRings,
+                extraReadings = extraReadings,
                 loadBar = loadBar
             )
+        }
+    }
+
+    private fun resolvePreset(preset: String, widthDp: Float, heightDp: Float): String {
+        if (preset in setOf("compact_2x1", "strip_4x1", "medium_4x2", "large_4x3")) {
+            return preset
+        }
+        return when {
+            heightDp < 95f && widthDp < 220f -> "compact_2x1"
+            heightDp < 120f -> "strip_4x1"
+            heightDp < 225f -> "medium_4x2"
+            else -> "large_4x3"
         }
     }
 
@@ -119,21 +139,266 @@ class GarminFullWidget : GlanceAppWidget() {
         config: DashboardConfig,
         isDemo: Boolean,
         lastError: String?,
-        rdyRing: Bitmap,
-        vo2Ring: Bitmap,
-        bbRing: Bitmap,
+        heroCompactRing: Bitmap,
+        topRings: List<RenderedRing>,
+        extraReadings: List<MetricReading>,
         loadBar: Bitmap
     ) {
         val size = LocalSize.current
-        val showLoadAndWorkouts = size.height >= 210.dp
-        val showExtraWorkouts = size.height >= 265.dp
+        val activePreset = resolvePreset(
+            preset = config.widgetSizePreset,
+            widthDp = size.width.value,
+            heightDp = size.height.value
+        )
+
+        when (activePreset) {
+            "compact_2x1" -> CompactTwoByOneContent(
+                snapshot = snapshot,
+                heroCompactRing = heroCompactRing,
+                topReadings = topRings.map { it.reading },
+                extraReadings = extraReadings
+            )
+
+            "strip_4x1" -> StripFourByOneContent(
+                snapshot = snapshot,
+                config = config,
+                isDemo = isDemo,
+                heroCompactRing = heroCompactRing,
+                topReadings = topRings.map { it.reading },
+                extraReadings = extraReadings
+            )
+
+            else -> FullCardContent(
+                snapshot = snapshot,
+                config = config,
+                isDemo = isDemo,
+                lastError = lastError,
+                topRings = topRings,
+                extraReadings = extraReadings,
+                loadBar = loadBar,
+                isLargePreset = activePreset == "large_4x3",
+                heightDp = size.height.value
+            )
+        }
+    }
+
+    @Composable
+    private fun CompactTwoByOneContent(
+        snapshot: DashboardSnapshot,
+        heroCompactRing: Bitmap,
+        topReadings: List<MetricReading>,
+        extraReadings: List<MetricReading>
+    ) {
+        val hero = topReadings.firstOrNull() ?: return
+        val secondary = (topReadings.drop(1) + extraReadings).take(2)
+        Box(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .background(WidgetPalette.BgCard)
+                .cornerRadius(22.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    provider = ImageProvider(heroCompactRing),
+                    contentDescription = hero.def.title,
+                    modifier = GlanceModifier
+                        .size(38.dp)
+                        .clickable(DeepLinks.openSection("metric:${hero.def.id}"))
+                )
+                Spacer(modifier = GlanceModifier.width(8.dp))
+                Column(
+                    modifier = GlanceModifier
+                        .defaultWeight()
+                        .clickable(DeepLinks.openSection("metric:${hero.def.id}"))
+                ) {
+                    Text(
+                        text = hero.def.shortLabel + " · " + snapshot.trainingStatus.status.uppercase(),
+                        style = TextStyle(
+                            color = WidgetPalette.resolveAccent(hero.accentKey),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                    if (secondary.isNotEmpty()) {
+                        Spacer(modifier = GlanceModifier.height(2.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            secondary.forEachIndexed { idx, r ->
+                                if (idx > 0) Spacer(modifier = GlanceModifier.width(6.dp))
+                                Text(
+                                    text = "${r.def.shortLabel} ${r.compactValue}",
+                                    style = TextStyle(
+                                        color = WidgetPalette.resolveAccent(r.accentKey),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    modifier = GlanceModifier.clickable(
+                                        DeepLinks.openSection("metric:${r.def.id}")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun StripFourByOneContent(
+        snapshot: DashboardSnapshot,
+        config: DashboardConfig,
+        isDemo: Boolean,
+        heroCompactRing: Bitmap,
+        topReadings: List<MetricReading>,
+        extraReadings: List<MetricReading>
+    ) {
+        val hero = topReadings.firstOrNull() ?: return
+        val stripMetrics = (topReadings.drop(1) + extraReadings).take(4)
+        val ai = snapshot.aiSummary
+
+        Box(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .background(WidgetPalette.BgCard)
+                .cornerRadius(22.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    provider = ImageProvider(heroCompactRing),
+                    contentDescription = hero.def.title,
+                    modifier = GlanceModifier
+                        .size(40.dp)
+                        .clickable(DeepLinks.openSection("metric:${hero.def.id}"))
+                )
+                Spacer(modifier = GlanceModifier.width(9.dp))
+                Column(modifier = GlanceModifier.defaultWeight()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (ai != null) ai.runBadgeLabel() else snapshot.trainingStatus.status.uppercase(),
+                            style = TextStyle(
+                                color = if (ai != null) WidgetPalette.verdictColor(ai.runStatus)
+                                else WidgetPalette.statusColor(snapshot.trainingStatus.status),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            modifier = GlanceModifier.clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
+                        )
+                        if (ai != null) {
+                            Text(
+                                text = " · ",
+                                style = TextStyle(color = WidgetPalette.TextMuted, fontSize = 10.sp)
+                            )
+                            Text(
+                                text = ai.strengthBadgeLabel(),
+                                style = TextStyle(
+                                    color = WidgetPalette.verdictColor(ai.strengthStatus),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                modifier = GlanceModifier.clickable(DeepLinks.openSection(DeepLinks.SECTION_STRENGTH))
+                            )
+                        }
+                        Spacer(modifier = GlanceModifier.defaultWeight())
+                        Text(
+                            text = if (isDemo) "Demo" else snapshot.shortSyncTime(),
+                            style = TextStyle(color = WidgetPalette.TextMuted, fontSize = 9.sp),
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = GlanceModifier.height(3.dp))
+                    Row(
+                        modifier = GlanceModifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        stripMetrics.forEachIndexed { idx, r ->
+                            if (idx > 0) Spacer(modifier = GlanceModifier.width(4.dp))
+                            Box(
+                                modifier = GlanceModifier
+                                    .background(WidgetPalette.BgTile)
+                                    .cornerRadius(9.dp)
+                                    .clickable(DeepLinks.openSection("metric:${r.def.id}"))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${r.def.shortLabel} ${r.compactValue}",
+                                    style = TextStyle(
+                                        color = WidgetPalette.resolveAccent(r.accentKey),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = GlanceModifier.width(6.dp))
+                Box(
+                    modifier = GlanceModifier
+                        .size(28.dp)
+                        .background(WidgetPalette.BgTile)
+                        .cornerRadius(14.dp)
+                        .clickable(actionRunCallback<RefreshActionCallback>()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_refresh),
+                        contentDescription = "Refresh Garmin stats",
+                        modifier = GlanceModifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FullCardContent(
+        snapshot: DashboardSnapshot,
+        config: DashboardConfig,
+        isDemo: Boolean,
+        lastError: String?,
+        topRings: List<RenderedRing>,
+        extraReadings: List<MetricReading>,
+        loadBar: Bitmap,
+        isLargePreset: Boolean,
+        heightDp: Float
+    ) {
+        val showExtraGrid = config.widgetShowExtraMetrics && extraReadings.isNotEmpty() &&
+            (isLargePreset || heightDp >= 185f)
+        val extraRows = if (showExtraGrid) {
+            (if (isLargePreset) extraReadings.take(6) else extraReadings.take(3)).chunked(3)
+        } else emptyList()
+
+        val canFitLoadCard = (config.widgetShowLoadBar || config.widgetShowRecentSessions) &&
+            (isLargePreset || heightDp >= 175f)
+        val showLoadBarSection = config.widgetShowLoadBar && canFitLoadCard
+        val showSessionsSection = config.widgetShowRecentSessions &&
+            (isLargePreset || heightDp >= 245f)
+
+        val showAiSection = config.widgetShowAiBrief &&
+            snapshot.aiSummary?.summary?.isNotBlank() == true &&
+            (isLargePreset || heightDp >= 165f)
 
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
                 .background(WidgetPalette.BgCard)
                 .cornerRadius(26.dp)
-                .padding(13.dp)
+                .padding(12.dp)
         ) {
             // Top Bar: Status Pill + Weekly Split Pill + Sync Clock + Refresh
             Row(
@@ -205,158 +470,168 @@ class GarminFullWidget : GlanceAppWidget() {
                 }
             }
 
-            Spacer(modifier = GlanceModifier.height(9.dp))
+            Spacer(modifier = GlanceModifier.height(8.dp))
 
-            // Hero 3-Ring Row (Material You Expressive)
+            // Top Modular Ring Row (first 3 selected metrics)
             Row(modifier = GlanceModifier.fillMaxWidth()) {
-                RingKpiTile(
-                    bitmap = rdyRing,
-                    contentDesc = "Readiness",
-                    subtitle = snapshot.readiness.recoveryHours?.let { "${it.toInt()}h recov" }
-                        ?: snapshot.readiness.level,
-                    onClick = DeepLinks.openSection(DeepLinks.SECTION_READINESS),
-                    modifier = GlanceModifier.defaultWeight()
-                )
-                Spacer(modifier = GlanceModifier.width(8.dp))
-                RingKpiTile(
-                    bitmap = vo2Ring,
-                    contentDesc = "VO2 Max",
-                    subtitle = snapshot.fitness.ltPaceDisplay?.let { "LT ${it.replace(" /km", "")}" }
-                        ?: "End ${snapshot.fitness.enduranceScore ?: "--"}",
-                    onClick = DeepLinks.openSection(DeepLinks.SECTION_VO2MAX),
-                    modifier = GlanceModifier.defaultWeight()
-                )
-                Spacer(modifier = GlanceModifier.width(8.dp))
-                RingKpiTile(
-                    bitmap = bbRing,
-                    contentDesc = "Body Battery",
-                    subtitle = "RHR ${snapshot.sensors.restingHr ?: "--"}",
-                    onClick = DeepLinks.openSection(DeepLinks.SECTION_SENSORS),
-                    modifier = GlanceModifier.defaultWeight()
-                )
+                topRings.forEachIndexed { idx, rendered ->
+                    if (idx > 0) Spacer(modifier = GlanceModifier.width(7.dp))
+                    RingKpiTile(
+                        bitmap = rendered.bitmap,
+                        contentDesc = rendered.reading.def.title,
+                        subtitle = rendered.reading.subtitle,
+                        onClick = DeepLinks.openSection("metric:${rendered.reading.def.id}"),
+                        modifier = GlanceModifier.defaultWeight()
+                    )
+                }
             }
 
-            if (showLoadAndWorkouts) {
-                Spacer(modifier = GlanceModifier.height(8.dp))
-
-                // Optimal Load Range Bar + Direct Garmin Connect Workout Rows
-                Column(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .background(WidgetPalette.BgTile)
-                        .cornerRadius(18.dp)
-                        .padding(horizontal = 11.dp, vertical = 9.dp)
-                ) {
-                    Row(
-                        modifier = GlanceModifier
-                            .fillMaxWidth()
-                            .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD)),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Acute ${snapshot.trainingStatus.acuteLoad ?: "--"}",
-                            style = TextStyle(
-                                color = WidgetPalette.TextPrimary,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+            // Extra Selected Metrics Grid (4th–9th, 3 columns)
+            if (extraRows.isNotEmpty()) {
+                extraRows.forEach { rowItems ->
+                    Spacer(modifier = GlanceModifier.height(6.dp))
+                    Row(modifier = GlanceModifier.fillMaxWidth()) {
+                        rowItems.forEachIndexed { idx, reading ->
+                            if (idx > 0) Spacer(modifier = GlanceModifier.width(6.dp))
+                            MiniMetricTile(
+                                reading = reading,
+                                modifier = GlanceModifier.defaultWeight()
                             )
-                        )
-                        Spacer(modifier = GlanceModifier.defaultWeight())
-                        Text(
-                            text = "Opt ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"} · ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
-                            style = TextStyle(
-                                color = WidgetPalette.acwrColor(snapshot.trainingStatus.acwrStatus),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1
-                        )
+                        }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = GlanceModifier.width(6.dp))
+                            Spacer(modifier = GlanceModifier.defaultWeight())
+                        }
                     }
-                    Spacer(modifier = GlanceModifier.height(4.dp))
-                    Image(
-                        provider = ImageProvider(loadBar),
-                        contentDescription = "Optimal acute load gauge",
-                        contentScale = ContentScale.FillBounds,
+                }
+            }
+
+            // Optional Optimal Load Bar + Recent Sessions Card
+            if (showLoadBarSection || showSessionsSection) {
+                val run = snapshot.lastRun ?: snapshot.latestActivity
+                val lift = snapshot.lastStrength
+                val hasAnySession = showSessionsSection && (run != null || lift != null)
+                if (showLoadBarSection || hasAnySession) {
+                    Spacer(modifier = GlanceModifier.height(7.dp))
+                    Column(
                         modifier = GlanceModifier
                             .fillMaxWidth()
-                            .height(15.dp)
-                            .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD))
-                    )
-
-                    if (showExtraWorkouts) {
-                        val run = snapshot.lastRun ?: snapshot.latestActivity
-                        val lift = snapshot.lastStrength
-                        if (run != null) {
-                            Spacer(modifier = GlanceModifier.height(7.dp))
+                            .background(WidgetPalette.BgTile)
+                            .cornerRadius(16.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        if (showLoadBarSection) {
                             Row(
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
-                                    .clickable(DeepLinks.openGarminActivity(run.id, DeepLinks.SECTION_RUN)),
+                                    .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD)),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "RUN · ${run.summaryLine()}",
-                                    modifier = GlanceModifier.defaultWeight(),
+                                    text = "Acute ${snapshot.trainingStatus.acuteLoad ?: "--"}",
                                     style = TextStyle(
                                         color = WidgetPalette.TextPrimary,
                                         fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "Garmin ↗",
-                                    style = TextStyle(
-                                        color = WidgetPalette.Cyan,
-                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
+                                )
+                                Spacer(modifier = GlanceModifier.defaultWeight())
+                                Text(
+                                    text = "Opt ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"} · ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
+                                    style = TextStyle(
+                                        color = WidgetPalette.acwrColor(snapshot.trainingStatus.acwrStatus),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    maxLines = 1
                                 )
                             }
-                        }
-                        if (lift != null) {
                             Spacer(modifier = GlanceModifier.height(4.dp))
-                            Row(
+                            Image(
+                                provider = ImageProvider(loadBar),
+                                contentDescription = "Optimal acute load gauge",
+                                contentScale = ContentScale.FillBounds,
                                 modifier = GlanceModifier
                                     .fillMaxWidth()
-                                    .clickable(DeepLinks.openGarminActivity(lift.id, DeepLinks.SECTION_STRENGTH)),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "LIFT · ${lift.summaryLine}",
-                                    modifier = GlanceModifier.defaultWeight(),
-                                    style = TextStyle(
-                                        color = WidgetPalette.Amber,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "Garmin ↗",
-                                    style = TextStyle(
-                                        color = WidgetPalette.Amber,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
+                                    .height(14.dp)
+                                    .clickable(DeepLinks.openSection(DeepLinks.SECTION_LOAD))
+                            )
+                        }
+
+                        if (hasAnySession) {
+                            if (run != null) {
+                                if (showLoadBarSection) Spacer(modifier = GlanceModifier.height(6.dp))
+                                Row(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .clickable(DeepLinks.openGarminActivity(run.id, DeepLinks.SECTION_RUN)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "RUN · ${run.summaryLine()}",
+                                        modifier = GlanceModifier.defaultWeight(),
+                                        style = TextStyle(
+                                            color = WidgetPalette.TextPrimary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        maxLines = 1
                                     )
-                                )
+                                    Text(
+                                        text = "Garmin ↗",
+                                        style = TextStyle(
+                                            color = WidgetPalette.Cyan,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                }
+                            }
+                            if (lift != null) {
+                                Spacer(modifier = GlanceModifier.height(3.dp))
+                                Row(
+                                    modifier = GlanceModifier
+                                        .fillMaxWidth()
+                                        .clickable(DeepLinks.openGarminActivity(lift.id, DeepLinks.SECTION_STRENGTH)),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "LIFT · ${lift.summaryLine}",
+                                        modifier = GlanceModifier.defaultWeight(),
+                                        style = TextStyle(
+                                            color = WidgetPalette.Amber,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "Garmin ↗",
+                                        style = TextStyle(
+                                            color = WidgetPalette.Amber,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Highlighted AI Coach Footer Card (fills bottom space cleanly!)
-            snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
-                Spacer(modifier = GlanceModifier.height(8.dp))
+            // Optional Compact AI Brief Footer Card
+            val ai = snapshot.aiSummary
+            if (showAiSection && ai != null) {
+                Spacer(modifier = GlanceModifier.height(7.dp))
                 Column(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .defaultWeight()
                         .background(WidgetPalette.BgAi)
-                        .cornerRadius(18.dp)
+                        .cornerRadius(16.dp)
                         .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
@@ -364,7 +639,7 @@ class GarminFullWidget : GlanceAppWidget() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "✦ AI COACH",
+                            text = "✦ AI",
                             style = TextStyle(
                                 color = WidgetPalette.Cyan,
                                 fontSize = 9.sp,
@@ -376,7 +651,7 @@ class GarminFullWidget : GlanceAppWidget() {
                             modifier = GlanceModifier
                                 .background(WidgetPalette.BgTile)
                                 .cornerRadius(8.dp)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = ai.runBadgeLabel(),
@@ -392,7 +667,7 @@ class GarminFullWidget : GlanceAppWidget() {
                             modifier = GlanceModifier
                                 .background(WidgetPalette.BgTile)
                                 .cornerRadius(8.dp)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = ai.strengthBadgeLabel(),
@@ -404,14 +679,14 @@ class GarminFullWidget : GlanceAppWidget() {
                             )
                         }
                     }
-                    Spacer(modifier = GlanceModifier.height(4.dp))
+                    Spacer(modifier = GlanceModifier.height(3.dp))
                     Text(
                         text = ai.summary,
                         style = TextStyle(
                             color = WidgetPalette.TextPrimary,
-                            fontSize = 11.sp
+                            fontSize = 10.sp
                         ),
-                        maxLines = 4
+                        maxLines = if (isLargePreset) 3 else 2
                     )
                 }
             }
@@ -429,23 +704,58 @@ class GarminFullWidget : GlanceAppWidget() {
         Column(
             modifier = modifier
                 .background(WidgetPalette.BgTile)
-                .cornerRadius(20.dp)
+                .cornerRadius(18.dp)
                 .clickable(onClick)
-                .padding(horizontal = 6.dp, vertical = 8.dp),
+                .padding(horizontal = 5.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Image(
                 provider = ImageProvider(bitmap),
                 contentDescription = contentDesc,
-                modifier = GlanceModifier.size(54.dp)
+                modifier = GlanceModifier.size(50.dp)
             )
-            Spacer(modifier = GlanceModifier.height(4.dp))
+            Spacer(modifier = GlanceModifier.height(3.dp))
             Text(
                 text = subtitle,
                 style = TextStyle(
                     color = WidgetPalette.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 9.sp,
                     fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        }
+    }
+
+    @Composable
+    private fun MiniMetricTile(
+        reading: MetricReading,
+        modifier: GlanceModifier
+    ) {
+        Row(
+            modifier = modifier
+                .background(WidgetPalette.BgTile)
+                .cornerRadius(12.dp)
+                .clickable(DeepLinks.openSection("metric:${reading.def.id}"))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = reading.def.shortLabel,
+                style = TextStyle(
+                    color = WidgetPalette.TextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            Spacer(modifier = GlanceModifier.defaultWeight())
+            Text(
+                text = reading.compactValue,
+                style = TextStyle(
+                    color = WidgetPalette.resolveAccent(reading.accentKey),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1
             )

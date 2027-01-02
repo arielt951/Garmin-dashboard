@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from garminconnect import Garmin
@@ -592,6 +592,7 @@ def _fetch_with_fallback(
 def _fetch_live_dashboard(
     client: Optional[Garmin] = None,
     tz_override: Optional[str] = None,
+    cache_key: str = "single_user",
 ) -> Dict[str, Any]:
     client = client or _init_garmin_client()
     now_dt = _now_local(tz_override)
@@ -897,11 +898,21 @@ def _fetch_live_dashboard(
         )
         last_strength_payload = _summarize_strength_workout(last_strength_act, sets_raw)
 
-    # Device name lookup if present
+    # Device name lookup if present + seed device cache for instant watch queueing
     device_name = "Garmin Device"
     recorded_devices = most_recent_ts.get("recordedDevices") or []
     if recorded_devices and isinstance(recorded_devices, list):
         device_name = recorded_devices[0].get("deviceName") or device_name
+    if _get_cached_device(cache_key) is None:
+        last_dev = _safe_call("get_device_last_used", client.get_device_last_used)
+        if isinstance(last_dev, dict) and last_dev.get("userDeviceId") is not None:
+            _set_cached_device(
+                cache_key,
+                last_dev.get("userDeviceId"),
+                last_dev.get("lastUsedDeviceName"),
+            )
+            if device_name == "Garmin Device" and last_dev.get("lastUsedDeviceName"):
+                device_name = last_dev["lastUsedDeviceName"]
 
     status_phrase = ts_rec.get("trainingStatusFeedbackPhrase")
 
@@ -1259,6 +1270,17 @@ def _extract_bearer(authorization: Optional[str]) -> Optional[str]:
     return None
 
 
+_WARM_CLIENTS_LOCK = threading.Lock()
+_WARM_CLIENTS: Dict[str, Tuple[float, Garmin]] = {}
+_WARM_CLIENT_TTL_SECONDS = 1200
+_WARM_CLIENT_MAX_ENTRIES = 32
+
+_DEVICE_CACHE_LOCK = threading.Lock()
+_DEVICE_CACHE: Dict[str, Tuple[float, Optional[int], Optional[str]]] = {}
+_DEVICE_CACHE_TTL_SECONDS = 21600  # 6 hours
+_DEVICE_CACHE_MAX_ENTRIES = 64
+
+
 def _client_from_tokens_json(tokens_json_str: str) -> Garmin:
     with tempfile.TemporaryDirectory(prefix="garmin_u_") as tmp_dir:
         token_file = Path(tmp_dir) / "garmin_tokens.json"
@@ -1266,6 +1288,79 @@ def _client_from_tokens_json(tokens_json_str: str) -> Garmin:
         client = Garmin()
         client.login(tmp_dir)
         return client
+
+
+def _get_warm_client(session_token: str, tokens_json_str: str) -> Garmin:
+    key = session_token or "single_user"
+    now = time.time()
+    with _WARM_CLIENTS_LOCK:
+        cached = _WARM_CLIENTS.get(key)
+        if cached and (now - cached[0]) < _WARM_CLIENT_TTL_SECONDS:
+            return cached[1]
+    client = _client_from_tokens_json(tokens_json_str)
+    with _WARM_CLIENTS_LOCK:
+        expired = [k for k, (ts, _) in _WARM_CLIENTS.items() if (now - ts) >= _WARM_CLIENT_TTL_SECONDS]
+        for k in expired:
+            _WARM_CLIENTS.pop(k, None)
+        while len(_WARM_CLIENTS) >= _WARM_CLIENT_MAX_ENTRIES and key not in _WARM_CLIENTS:
+            oldest_key = min(_WARM_CLIENTS.items(), key=lambda kv: kv[1][0])[0]
+            _WARM_CLIENTS.pop(oldest_key, None)
+        _WARM_CLIENTS[key] = (time.time(), client)
+    return client
+
+
+def _evict_warm_client(session_token: str) -> None:
+    key = session_token or "single_user"
+    with _WARM_CLIENTS_LOCK:
+        _WARM_CLIENTS.pop(key, None)
+
+
+def _get_cached_device(key: str) -> Optional[Tuple[Optional[int], Optional[str]]]:
+    cache_key = key or "single_user"
+    now = time.time()
+    with _DEVICE_CACHE_LOCK:
+        cached = _DEVICE_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _DEVICE_CACHE_TTL_SECONDS:
+            return (cached[1], cached[2])
+        if cached:
+            _DEVICE_CACHE.pop(cache_key, None)
+    return None
+
+
+def _set_cached_device(key: str, dev_id: Optional[int], dev_name: Optional[str]) -> None:
+    if dev_id is None:
+        return
+    cache_key = key or "single_user"
+    try:
+        parsed_id = int(dev_id)
+    except (TypeError, ValueError):
+        return
+    now = time.time()
+    with _DEVICE_CACHE_LOCK:
+        expired = [k for k, (ts, _, _) in _DEVICE_CACHE.items() if (now - ts) >= _DEVICE_CACHE_TTL_SECONDS]
+        for k in expired:
+            _DEVICE_CACHE.pop(k, None)
+        while len(_DEVICE_CACHE) >= _DEVICE_CACHE_MAX_ENTRIES and cache_key not in _DEVICE_CACHE:
+            oldest_key = min(_DEVICE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _DEVICE_CACHE.pop(oldest_key, None)
+        _DEVICE_CACHE[cache_key] = (now, parsed_id, dev_name)
+
+
+def _persist_tokens_background(
+    session_token: str,
+    tokens_json_str: str,
+    cached_dashboard: Dict[str, Any],
+    cached_at: float,
+) -> None:
+    try:
+        _get_session_store().update_tokens_and_cache(
+            session_token=session_token,
+            tokens_json_str=tokens_json_str,
+            cached_dashboard=cached_dashboard,
+            cached_at=cached_at,
+        )
+    except Exception as exc:
+        logger.warning("Background token persist failed: %s", exc)
 
 
 def _dump_client_tokens(client: Garmin) -> Optional[str]:
@@ -1459,6 +1554,9 @@ def auth_mfa(req: MfaRequest, request: Request) -> Dict[str, Any]:
 def auth_logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
     bearer = _extract_bearer(authorization)
     if bearer:
+        _evict_warm_client(bearer)
+        with _DEVICE_CACHE_LOCK:
+            _DEVICE_CACHE.pop(bearer, None)
         _get_session_store().delete_session(bearer)
     return {"status": "ok"}
 
@@ -1493,8 +1591,8 @@ def get_dashboard(
                 return {**cached_dash, "from_cache": True, "cache_age_seconds": int(age)}
 
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
-            payload = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+            user_client = _get_warm_client(bearer, session["tokens_json"])
+            payload = _fetch_live_dashboard(client=user_client, tz_override=effective_tz, cache_key=bearer)
             rotated_tokens = _dump_client_tokens(user_client)
             store.update_tokens_and_cache(
                 session_token=bearer,
@@ -1504,6 +1602,7 @@ def get_dashboard(
             )
             return {**payload, "from_cache": False, "cache_age_seconds": 0}
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Multi-user Garmin sync failed")
@@ -1683,10 +1782,10 @@ def get_coach_plan(
             return {**cached_plan, "from_cache": True}
 
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             dashboard = session.get("cached_dashboard")
             if not isinstance(dashboard, dict) or (now - float(session.get("cached_at") or 0.0)) > CACHE_TTL_SECONDS:
-                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz, cache_key=bearer)
                 store.update_tokens_and_cache(
                     session_token=bearer,
                     tokens_json_str=_dump_client_tokens(user_client),
@@ -1708,6 +1807,7 @@ def get_coach_plan(
             )
             return {**plan, "from_cache": False}
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Coach plan generation failed")
@@ -1778,9 +1878,9 @@ def post_refine_coach_plan(
         profile = session.get("training_profile") or default_training_profile(today=now_dt.date())
         current_plan = session.get("cached_coach_plan")
         if not isinstance(current_plan, dict):
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             if not dashboard:
-                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz)
+                dashboard = _fetch_live_dashboard(client=user_client, tz_override=effective_tz, cache_key=bearer)
             current_plan = generate_coach_plan(dashboard, profile, user_client, now_dt)
 
         refined = refine_coach_plan(
@@ -1867,7 +1967,7 @@ def get_trends(
             return {**cached_entry["payload"], "from_cache": True}
 
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             report = fetch_trends_report(user_client, rk, now_dt)
             store.save_cached_field(
                 session_token=bearer,
@@ -1877,6 +1977,7 @@ def get_trends(
             )
             return {**report, "from_cache": False}
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Trends fetch (%s) failed", rk)
@@ -1933,7 +2034,7 @@ def get_strength_progression(
             return {**cached_entry["payload"], "from_cache": True}
 
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             prog = fetch_strength_progression(user_client, rk, now_dt)
             store.save_cached_field(
                 session_token=bearer,
@@ -1943,6 +2044,7 @@ def get_strength_progression(
             )
             return {**prog, "from_cache": False}
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Strength progression fetch (%s) failed", rk)
@@ -1989,7 +2091,7 @@ def post_update_strength_sets(
         if not session:
             raise HTTPException(status_code=401, detail="garmin_session_expired")
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             res = update_strength_activity_sets(user_client, activity_id, edits_dicts)
             # Refresh cached dashboard last_strength if it matches this activity
             cached_dash = session.get("cached_dashboard")
@@ -2021,6 +2123,7 @@ def post_update_strength_sets(
                 "last_strength": updated_strength,
             }
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed updating Garmin strength sets for %s", activity_id)
@@ -2195,7 +2298,7 @@ def route_saved_past_runs(
             "Hourly Garmin saved-routes sync limit reached. Try again shortly.",
         )
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             fresh_routes = fetch_past_run_routes(
                 user_client,
                 limit=SAVED_ROUTES_RECENT_DEFAULT,
@@ -2211,6 +2314,7 @@ def route_saved_past_runs(
                 "from_cache": False,
             }
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed fetching past Garmin running routes")
@@ -2270,9 +2374,10 @@ def route_garmin_run_history(
         existing_routes, _ = _load_saved_routes_from_session(session)
         saved_ids = {int(r["activity_id"]) for r in existing_routes if r.get("activity_id")}
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             return list_garmin_run_history(user_client, offset=offset, page_size=limit, saved_ids=saved_ids, query=q)
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed listing Garmin run history")
@@ -2325,7 +2430,7 @@ def route_add_saved_run(
                 detail=f"Saved routes limit ({SAVED_ROUTES_TOTAL_MAX}) reached — remove an older saved route first.",
             )
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
+            user_client = _get_warm_client(bearer, session["tokens_json"])
             built = fetch_route_for_activity(
                 user_client,
                 req.activity_id,
@@ -2349,6 +2454,7 @@ def route_add_saved_run(
         except HTTPException:
             raise
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed adding older Garmin run %s", req.activity_id)
@@ -2402,6 +2508,7 @@ def route_delete_saved_run(
 def route_push_garmin(
     req: PushRouteGarminRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
@@ -2412,43 +2519,75 @@ def route_push_garmin(
     if len(req.points) < 2 or len(req.points) > 4000:
         raise HTTPException(status_code=400, detail="Route must have between 2 and 4000 GPS points.")
 
+    route_title = req.route_name.strip() or "Garmin Live Run"
     if bearer and session is not None:
+        cached_dev = _get_cached_device(bearer)
+        user_client: Optional[Garmin] = None
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
-            res = push_route_course_to_garmin(
-                user_client,
-                req.route_name.strip() or "Garmin Live Run",
-                req.points,
-                activity_id=req.activity_id,
-            )
+            try:
+                user_client = _get_warm_client(bearer, session["tokens_json"])
+                res = push_route_course_to_garmin(
+                    user_client,
+                    route_title,
+                    req.points,
+                    activity_id=req.activity_id,
+                    cached_device=cached_dev,
+                )
+            except GarminConnectAuthenticationError:
+                _evict_warm_client(bearer)
+                user_client = _client_from_tokens_json(session["tokens_json"])
+                res = push_route_course_to_garmin(
+                    user_client,
+                    route_title,
+                    req.points,
+                    activity_id=req.activity_id,
+                    cached_device=cached_dev,
+                )
+                with _WARM_CLIENTS_LOCK:
+                    _WARM_CLIENTS[bearer] = (time.time(), user_client)
+
+            if res.get("device_id") is not None:
+                _set_cached_device(bearer, res.get("device_id"), res.get("device_name"))
+
             rotated = _dump_client_tokens(user_client)
-            if rotated and isinstance(session.get("cached_dashboard"), dict):
-                _get_session_store().update_tokens_and_cache(
-                    session_token=bearer,
-                    tokens_json_str=rotated,
-                    cached_dashboard=session["cached_dashboard"],
-                    cached_at=float(session.get("cached_at") or time.time()),
+            if (
+                rotated
+                and rotated != session.get("tokens_json")
+                and isinstance(session.get("cached_dashboard"), dict)
+            ):
+                background_tasks.add_task(
+                    _persist_tokens_background,
+                    bearer,
+                    rotated,
+                    session["cached_dashboard"],
+                    float(session.get("cached_at") or time.time()),
                 )
             return res
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed uploading Garmin GPX course")
             raise HTTPException(status_code=502, detail=f"Garmin course upload failed: {exc}") from exc
 
     client = _init_garmin_client()
-    return push_route_course_to_garmin(
+    res = push_route_course_to_garmin(
         client,
-        req.route_name.strip() or "Garmin Live Run",
+        route_title,
         req.points,
         activity_id=req.activity_id,
+        cached_device=_get_cached_device("single_user"),
     )
+    if res.get("device_id") is not None:
+        _set_cached_device("single_user", res.get("device_id"), res.get("device_name"))
+    return res
 
 
 @app.post("/api/coach/push-workout")
 def push_coach_workout(
     req: PushWorkoutRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
     tz: Optional[str] = Query(default=None),
     x_timezone: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -2484,23 +2623,46 @@ def push_coach_workout(
             or today_iso
         )
 
+        cached_dev = _get_cached_device(bearer)
+        user_client: Optional[Garmin] = None
         try:
-            user_client = _client_from_tokens_json(session["tokens_json"])
-            res = (
-                push_run_workout_to_garmin(user_client, workout_data, schedule_date)
-                if wtype == "run"
-                else push_strength_workout_to_garmin(user_client, workout_data, schedule_date)
-            )
+            try:
+                user_client = _get_warm_client(bearer, session["tokens_json"])
+                res = (
+                    push_run_workout_to_garmin(user_client, workout_data, schedule_date, cached_device=cached_dev)
+                    if wtype == "run"
+                    else push_strength_workout_to_garmin(user_client, workout_data, schedule_date, cached_device=cached_dev)
+                )
+            except GarminConnectAuthenticationError:
+                _evict_warm_client(bearer)
+                user_client = _client_from_tokens_json(session["tokens_json"])
+                res = (
+                    push_run_workout_to_garmin(user_client, workout_data, schedule_date, cached_device=cached_dev)
+                    if wtype == "run"
+                    else push_strength_workout_to_garmin(user_client, workout_data, schedule_date, cached_device=cached_dev)
+                )
+                with _WARM_CLIENTS_LOCK:
+                    _WARM_CLIENTS[bearer] = (time.time(), user_client)
+
+            if res.get("device_id") is not None:
+                _set_cached_device(bearer, res.get("device_id"), res.get("device_name"))
+
             rotated = _dump_client_tokens(user_client)
-            if rotated and isinstance(session.get("cached_dashboard"), dict):
-                store.update_tokens_and_cache(
-                    session_token=bearer,
-                    tokens_json_str=rotated,
-                    cached_dashboard=session["cached_dashboard"],
-                    cached_at=float(session.get("cached_at") or time.time()),
+            if (
+                rotated
+                and rotated != session.get("tokens_json")
+                and isinstance(session.get("cached_dashboard"), dict)
+            ):
+                background_tasks.add_task(
+                    _persist_tokens_background,
+                    bearer,
+                    rotated,
+                    session["cached_dashboard"],
+                    float(session.get("cached_at") or time.time()),
                 )
             return res
         except GarminConnectAuthenticationError as exc:
+            _evict_warm_client(bearer)
             raise HTTPException(status_code=401, detail="garmin_session_expired") from exc
         except Exception as exc:
             logger.exception("Failed to push %s workout to Garmin Connect", wtype)
@@ -2524,11 +2686,15 @@ def push_coach_workout(
     )
 
     client = _init_garmin_client()
-    return (
-        push_run_workout_to_garmin(client, workout_data, schedule_date)
+    cached_dev = _get_cached_device("single_user")
+    res = (
+        push_run_workout_to_garmin(client, workout_data, schedule_date, cached_device=cached_dev)
         if wtype == "run"
-        else push_strength_workout_to_garmin(client, workout_data, schedule_date)
+        else push_strength_workout_to_garmin(client, workout_data, schedule_date, cached_device=cached_dev)
     )
+    if res.get("device_id") is not None:
+        _set_cached_device("single_user", res.get("device_id"), res.get("device_name"))
+    return res
 
 
 @app.get("/", response_class=HTMLResponse)

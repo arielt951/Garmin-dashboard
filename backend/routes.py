@@ -1479,17 +1479,28 @@ def push_route_course_to_garmin(
     route_name: str,
     points: List[List[float]],
     activity_id: Optional[int] = None,
+    cached_device: Optional[Tuple[Optional[int], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Export route coordinates to GPX, upload as a Garmin Connect Course, and queue to watch."""
     if len(points) < 2:
         raise ValueError("Route needs at least 2 GPS points to upload to Garmin.")
+
+    upload_points = points
+    if len(points) > 220:
+        simplified = _simplify_gps_points(
+            [(float(p[0]), float(p[1])) for p in points if len(p) >= 2],
+            min_step_m=20.0,
+            max_points=220,
+        )
+        if len(simplified) >= 2:
+            upload_points = simplified
 
     uploaded_data: Dict[str, Any] = {}
     safe_title = (route_name or "Garmin Live Run")[:64]
 
     # Try GPX import first (works for both planned and past saved routes)
     try:
-        gpx_xml = build_gpx_string(safe_title, points)
+        gpx_xml = build_gpx_string(safe_title, upload_points)
         with tempfile.TemporaryDirectory(prefix="garmin_gpx_") as tmp_dir:
             gpx_path = Path(tmp_dir) / "running_route.gpx"
             gpx_path.write_text(gpx_xml, encoding="utf-8")
@@ -1517,13 +1528,28 @@ def push_route_course_to_garmin(
 
     # Best-effort: queue the newly created course directly to the user's primary/last-used Garmin watch
     queued_to_watch = False
+    dev_id: Optional[int] = None
     device_name: Optional[str] = None
     if course_id:
         try:
-            last_dev = client.get_device_last_used() or {}
-            dev_id = last_dev.get("userDeviceId")
-            device_name = last_dev.get("lastUsedDeviceName")
-            if dev_id:
+            if cached_device is not None:
+                raw_id, raw_name = cached_device
+                if raw_id is not None:
+                    try:
+                        dev_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        dev_id = None
+                device_name = raw_name
+            if dev_id is None:
+                last_dev = client.get_device_last_used() or {}
+                raw_id = last_dev.get("userDeviceId")
+                if raw_id is not None:
+                    try:
+                        dev_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        dev_id = None
+                device_name = last_dev.get("lastUsedDeviceName") or device_name
+            if dev_id is not None:
                 msg_payload = [
                     {
                         "deviceId": int(dev_id),
@@ -1551,6 +1577,7 @@ def push_route_course_to_garmin(
         "course_id": course_id,
         "course_name": safe_title,
         "queued_to_watch": queued_to_watch,
+        "device_id": dev_id,
         "device_name": device_name,
         "garmin_url": (
             f"https://connect.garmin.com/modern/course/{course_id}"

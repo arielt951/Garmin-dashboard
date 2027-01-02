@@ -1,6 +1,7 @@
 package com.garmin.pixeldashboard.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -22,7 +23,17 @@ data class DashboardConfig(
     val refreshMinutes: Int = 30,
     val weeklyRunsGoal: Int = 2,
     val weeklyStrengthGoal: Int = 3,
-    val themeMode: String = "system" // "system" | "dark" | "light"
+    val themeMode: String = "system", // "system" | "dark" | "light"
+    val todayMetrics: List<String> = MetricCatalog.DEFAULT_TODAY_METRICS,
+    val todayShowAiBrief: Boolean = true,
+    val todayShowWeeklySplit: Boolean = true,
+    val todayShowRecentSessions: Boolean = true,
+    val widgetSizePreset: String = "auto",        // "auto" | "compact_2x1" | "strip_4x1" | "medium_4x2" | "large_4x3"
+    val widgetMetrics: List<String> = MetricCatalog.DEFAULT_WIDGET_METRICS,
+    val widgetShowLoadBar: Boolean = true,
+    val widgetShowAiBrief: Boolean = true,
+    val widgetShowRecentSessions: Boolean = true,
+    val widgetShowExtraMetrics: Boolean = true
 ) {
     fun effectiveServerUrl(): String =
         serverUrl.trim().trimEnd('/').ifBlank { BuildConfig.DEFAULT_BACKEND_URL.trim().trimEnd('/') }
@@ -47,10 +58,40 @@ object DashboardStore {
     private val KEY_WEEKLY_RUNS_GOAL = intPreferencesKey("weekly_runs_goal")
     private val KEY_WEEKLY_STRENGTH_GOAL = intPreferencesKey("weekly_strength_goal")
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+    private val KEY_TODAY_METRICS = stringPreferencesKey("today_metrics")
+    private val KEY_TODAY_SHOW_AI_BRIEF = booleanPreferencesKey("today_show_ai_brief")
+    private val KEY_TODAY_SHOW_WEEKLY_SPLIT = booleanPreferencesKey("today_show_weekly_split")
+    private val KEY_TODAY_SHOW_RECENT_SESSIONS = booleanPreferencesKey("today_show_recent_sessions")
+    private val KEY_WIDGET_SIZE_PRESET = stringPreferencesKey("widget_size_preset")
+    private val KEY_WIDGET_METRICS = stringPreferencesKey("widget_metrics")
+    private val KEY_WIDGET_SHOW_LOAD_BAR = booleanPreferencesKey("widget_show_load_bar")
+    private val KEY_WIDGET_SHOW_AI_BRIEF = booleanPreferencesKey("widget_show_ai_brief")
+    private val KEY_WIDGET_SHOW_RECENT_SESSIONS = booleanPreferencesKey("widget_show_recent_sessions")
+    private val KEY_WIDGET_SHOW_EXTRA_METRICS = booleanPreferencesKey("widget_show_extra_metrics")
     private val KEY_SNAPSHOT_JSON = stringPreferencesKey("snapshot_json")
     private val KEY_COACH_PLAN_JSON = stringPreferencesKey("coach_plan_json")
     private val KEY_TRAINING_PROFILE_JSON = stringPreferencesKey("training_profile_json")
     private val KEY_LAST_ERROR = stringPreferencesKey("last_error")
+
+    private val ALLOWED_WIDGET_PRESETS = setOf(
+        "auto", "compact_2x1", "strip_4x1", "medium_4x2", "large_4x3"
+    )
+
+    private fun sanitizeMetrics(raw: List<String>, fallback: List<String>): List<String> =
+        raw.map { it.trim().lowercase() }
+            .filter { MetricCatalog.byId(it) != null }
+            .distinct()
+            .ifEmpty { fallback }
+
+    private fun parseMetrics(csv: String?, fallback: List<String>): List<String> {
+        if (csv.isNullOrBlank()) return fallback
+        return sanitizeMetrics(csv.split(","), fallback)
+    }
+
+    private fun sanitizeWidgetPreset(raw: String?): String {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return if (clean in ALLOWED_WIDGET_PRESETS) clean else "auto"
+    }
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -80,7 +121,17 @@ object DashboardStore {
                     refreshMinutes = prefs[KEY_REFRESH_MINUTES] ?: 30,
                     weeklyRunsGoal = prefs[KEY_WEEKLY_RUNS_GOAL] ?: 2,
                     weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3,
-                    themeMode = prefs[KEY_THEME_MODE] ?: "system"
+                    themeMode = prefs[KEY_THEME_MODE] ?: "system",
+                    todayMetrics = parseMetrics(prefs[KEY_TODAY_METRICS], MetricCatalog.DEFAULT_TODAY_METRICS),
+                    todayShowAiBrief = prefs[KEY_TODAY_SHOW_AI_BRIEF] ?: true,
+                    todayShowWeeklySplit = prefs[KEY_TODAY_SHOW_WEEKLY_SPLIT] ?: true,
+                    todayShowRecentSessions = prefs[KEY_TODAY_SHOW_RECENT_SESSIONS] ?: true,
+                    widgetSizePreset = sanitizeWidgetPreset(prefs[KEY_WIDGET_SIZE_PRESET]),
+                    widgetMetrics = parseMetrics(prefs[KEY_WIDGET_METRICS], MetricCatalog.DEFAULT_WIDGET_METRICS),
+                    widgetShowLoadBar = prefs[KEY_WIDGET_SHOW_LOAD_BAR] ?: true,
+                    widgetShowAiBrief = prefs[KEY_WIDGET_SHOW_AI_BRIEF] ?: true,
+                    widgetShowRecentSessions = prefs[KEY_WIDGET_SHOW_RECENT_SESSIONS] ?: true,
+                    widgetShowExtraMetrics = prefs[KEY_WIDGET_SHOW_EXTRA_METRICS] ?: true
                 ),
                 snapshot = parsed,
                 coachPlan = parsedCoach,
@@ -179,6 +230,43 @@ object DashboardStore {
         }
         context.applicationContext.dashboardDataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = clean
+        }
+    }
+
+    suspend fun saveTodayLayout(
+        context: Context,
+        metrics: List<String>,
+        showAiBrief: Boolean,
+        showWeeklySplit: Boolean,
+        showRecentSessions: Boolean
+    ) {
+        val cleanMetrics = sanitizeMetrics(metrics, MetricCatalog.DEFAULT_TODAY_METRICS)
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_TODAY_METRICS] = cleanMetrics.joinToString(",")
+            prefs[KEY_TODAY_SHOW_AI_BRIEF] = showAiBrief
+            prefs[KEY_TODAY_SHOW_WEEKLY_SPLIT] = showWeeklySplit
+            prefs[KEY_TODAY_SHOW_RECENT_SESSIONS] = showRecentSessions
+        }
+    }
+
+    suspend fun saveWidgetLayout(
+        context: Context,
+        sizePreset: String,
+        metrics: List<String>,
+        showLoadBar: Boolean,
+        showAiBrief: Boolean,
+        showRecentSessions: Boolean,
+        showExtraMetrics: Boolean
+    ) {
+        val cleanPreset = sanitizeWidgetPreset(sizePreset)
+        val cleanMetrics = sanitizeMetrics(metrics, MetricCatalog.DEFAULT_WIDGET_METRICS)
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_WIDGET_SIZE_PRESET] = cleanPreset
+            prefs[KEY_WIDGET_METRICS] = cleanMetrics.joinToString(",")
+            prefs[KEY_WIDGET_SHOW_LOAD_BAR] = showLoadBar
+            prefs[KEY_WIDGET_SHOW_AI_BRIEF] = showAiBrief
+            prefs[KEY_WIDGET_SHOW_RECENT_SESSIONS] = showRecentSessions
+            prefs[KEY_WIDGET_SHOW_EXTRA_METRICS] = showExtraMetrics
         }
     }
 

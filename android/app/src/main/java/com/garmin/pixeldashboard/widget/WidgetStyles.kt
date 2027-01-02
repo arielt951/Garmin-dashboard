@@ -11,11 +11,71 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.action.actionStartActivity as actionStartIntent
 import androidx.glance.color.ColorProvider
 import androidx.glance.unit.ColorProvider as GlanceColorProvider
 import com.garmin.pixeldashboard.data.DashboardRepository
 import com.garmin.pixeldashboard.ui.MainActivity
+
+object GarminAppLauncher {
+    const val GARMIN_CONNECT_PACKAGE = "com.garmin.android.apps.connectmobile"
+    const val EXTRA_OPEN_GARMIN_URL = "extra_open_garmin_url"
+
+    private val ACTIVITY_PATH_REGEX = Regex("/activity/\\d+")
+
+    fun openInGarminConnect(context: Context, url: String? = null, forceWeb: Boolean = false): String {
+        val trimmedUrl = url?.trim()?.takeIf { it.isNotEmpty() }
+        val safeUrl = if (trimmedUrl != null) {
+            val parsed = runCatching { Uri.parse(trimmedUrl) }.getOrNull()
+            val scheme = parsed?.scheme?.lowercase()
+            val host = parsed?.host?.lowercase()
+            val isGarminHttps = scheme == "https" && host != null &&
+                (host == "connect.garmin.com" || host.endsWith(".garmin.com"))
+            if (!isGarminHttps) {
+                return "Blocked non-Garmin URL."
+            }
+            trimmedUrl
+        } else {
+            null
+        }
+
+        val pm = context.packageManager
+        if (!forceWeb) {
+            if (safeUrl != null && ACTIVITY_PATH_REGEX.containsMatchIn(safeUrl)) {
+                val activityIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                    setPackage(GARMIN_CONNECT_PACKAGE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (activityIntent.resolveActivity(pm) != null) {
+                    return runCatching {
+                        context.startActivity(activityIntent)
+                        "Opened activity in Garmin Connect app."
+                    }.getOrElse { "Could not open Garmin Connect activity." }
+                }
+            }
+
+            val launchIntent = pm.getLaunchIntentForPackage(GARMIN_CONNECT_PACKAGE)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return runCatching {
+                    context.startActivity(launchIntent)
+                    "Opened Garmin Connect app — watch sync starting."
+                }.getOrElse { "Could not launch Garmin Connect app." }
+            }
+        }
+
+        if (safeUrl != null) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                context.startActivity(webIntent)
+                "Opened Garmin Connect in browser."
+            }.getOrElse { "Could not open Garmin Connect link." }
+        }
+
+        return "Garmin Connect app is not installed on this device."
+    }
+}
 
 object DeepLinks {
     const val EXTRA_SECTION = "extra_detail_section"
@@ -27,19 +87,16 @@ object DeepLinks {
     const val SECTION_STRENGTH = "strength"
 
     val KEY_SECTION = ActionParameters.Key<String>(EXTRA_SECTION)
+    val KEY_OPEN_GARMIN_URL = ActionParameters.Key<String>(GarminAppLauncher.EXTRA_OPEN_GARMIN_URL)
 
     fun openSection(section: String): Action =
         actionStartActivity<MainActivity>(actionParametersOf(KEY_SECTION to section))
 
     fun openGarminActivity(activityId: Long?, fallbackSection: String): Action {
         if (activityId == null) return openSection(fallbackSection)
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://connect.garmin.com/modern/activity/$activityId")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return actionStartIntent(intent)
+        return actionStartActivity<MainActivity>(
+            actionParametersOf(KEY_OPEN_GARMIN_URL to "https://connect.garmin.com/modern/activity/$activityId")
+        )
     }
 }
 
@@ -210,6 +267,15 @@ object WidgetPalette {
         "go" -> Emerald
         "easy", "light" -> Amber
         else -> Coral
+    }
+
+    fun resolveAccent(accentKey: String): GlanceColorProvider = when (accentKey.lowercase()) {
+        "emerald" -> Emerald
+        "cyan" -> Cyan
+        "amber" -> Amber
+        "coral" -> Coral
+        "violet" -> Violet
+        else -> TextSecondary
     }
 }
 

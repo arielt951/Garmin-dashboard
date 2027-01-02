@@ -36,6 +36,8 @@ import com.garmin.pixeldashboard.R
 import com.garmin.pixeldashboard.data.DashboardConfig
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.DashboardStore
+import com.garmin.pixeldashboard.data.MetricCatalog
+import com.garmin.pixeldashboard.data.MetricReading
 
 class GarminCompactWidget : GlanceAppWidget() {
 
@@ -44,16 +46,25 @@ class GarminCompactWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val state = DashboardStore.getState(context)
         val snapshot = state.snapshot ?: DashboardSnapshot.samplePlaceholder()
+        val config = state.config
         val isDemo = state.snapshot == null
         val c = WidgetCanvasDrawables.resolvedColors(context)
 
-        val rdyScore = snapshot.readiness.score
-        val rdyRing = WidgetCanvasDrawables.renderRingBitmap(
+        val selectedIds = config.widgetMetrics
+            .filter { MetricCatalog.byId(it) != null }
+            .distinct()
+            .ifEmpty { MetricCatalog.DEFAULT_WIDGET_METRICS }
+
+        val readings = selectedIds.map { MetricCatalog.read(it, snapshot) }
+        val heroReading = readings.first()
+        val pillReadings = readings.drop(1).take(4)
+
+        val heroRing = WidgetCanvasDrawables.renderRingBitmap(
             context = context,
-            progressFraction = ((rdyScore ?: 0) / 100f).coerceIn(0f, 1f),
-            ringColor = c.readinessColor(rdyScore),
+            progressFraction = (heroReading.progress ?: 0.7f).coerceIn(0f, 1f),
+            ringColor = MetricCatalog.resolveAccent(heroReading.accentKey, c),
             trackColor = c.trackBg,
-            valueText = rdyScore?.toString() ?: "--",
+            valueText = heroReading.compactValue,
             subText = "",
             sizeDp = 40f,
             strokeDp = 4.2f
@@ -62,9 +73,11 @@ class GarminCompactWidget : GlanceAppWidget() {
         provideContent {
             CompactWidgetContent(
                 snapshot = snapshot,
-                config = state.config,
+                config = config,
                 isDemo = isDemo,
-                rdyRing = rdyRing
+                heroReading = heroReading,
+                pillReadings = pillReadings,
+                heroRing = heroRing
             )
         }
     }
@@ -74,7 +87,9 @@ class GarminCompactWidget : GlanceAppWidget() {
         snapshot: DashboardSnapshot,
         config: DashboardConfig,
         isDemo: Boolean,
-        rdyRing: Bitmap
+        heroReading: MetricReading,
+        pillReadings: List<MetricReading>,
+        heroRing: Bitmap
     ) {
         val size = LocalSize.current
         val ai = snapshot.aiSummary
@@ -84,46 +99,63 @@ class GarminCompactWidget : GlanceAppWidget() {
                 .fillMaxSize()
                 .background(WidgetPalette.BgCard)
                 .cornerRadius(22.dp)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             if (size.width < 220.dp) {
-                // Narrow Lock Screen 2x1 pill
+                // Narrow 2x1 pill: hero ring + next 2 selected metrics
+                val narrowMetrics = pillReadings.take(2)
                 Row(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS)),
+                    modifier = GlanceModifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Image(
-                        provider = ImageProvider(rdyRing),
-                        contentDescription = "Readiness",
-                        modifier = GlanceModifier.size(38.dp)
+                        provider = ImageProvider(heroRing),
+                        contentDescription = heroReading.def.title,
+                        modifier = GlanceModifier
+                            .size(38.dp)
+                            .clickable(DeepLinks.openSection("metric:${heroReading.def.id}"))
                     )
                     Spacer(modifier = GlanceModifier.width(8.dp))
-                    Column(modifier = GlanceModifier.defaultWeight()) {
+                    Column(
+                        modifier = GlanceModifier
+                            .defaultWeight()
+                            .clickable(DeepLinks.openSection("metric:${heroReading.def.id}"))
+                    ) {
                         Text(
-                            text = ai?.runBadgeLabel() ?: snapshot.trainingStatus.status,
+                            text = "${heroReading.def.shortLabel} · ${ai?.runBadgeLabel() ?: snapshot.trainingStatus.status.uppercase()}",
                             style = TextStyle(
-                                color = if (ai != null) WidgetPalette.verdictColor(ai.runStatus)
-                                else WidgetPalette.statusColor(snapshot.trainingStatus.status),
-                                fontSize = 11.sp,
+                                color = WidgetPalette.resolveAccent(heroReading.accentKey),
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             maxLines = 1
                         )
-                        Text(
-                            text = "BB ${snapshot.sensors.bodyBattery ?: "--"} · VO2 ${snapshot.fitness.vo2WithTrend()}",
-                            style = TextStyle(
-                                color = WidgetPalette.TextSecondary,
-                                fontSize = 10.sp
-                            ),
-                            maxLines = 1
-                        )
+                        if (narrowMetrics.isNotEmpty()) {
+                            Spacer(modifier = GlanceModifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                narrowMetrics.forEachIndexed { idx, reading ->
+                                    if (idx > 0) Spacer(modifier = GlanceModifier.width(6.dp))
+                                    Text(
+                                        text = "${reading.def.shortLabel} ${reading.compactValue}",
+                                        style = TextStyle(
+                                            color = WidgetPalette.resolveAccent(reading.accentKey),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        maxLines = 1,
+                                        modifier = GlanceModifier.clickable(
+                                            DeepLinks.openSection("metric:${reading.def.id}")
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
-                // Wide 4x1 / 4x2 Lock & Home Strip with Material You Ring
+                // Wide 4x1 / 4x2 strip: hero ring + next 3-4 selected metrics as colored pills
+                val shownPills = if (size.width >= 300.dp) pillReadings.take(4) else pillReadings.take(3)
                 Column(
                     modifier = GlanceModifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically
@@ -133,38 +165,57 @@ class GarminCompactWidget : GlanceAppWidget() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Image(
-                            provider = ImageProvider(rdyRing),
-                            contentDescription = "Readiness score",
+                            provider = ImageProvider(heroRing),
+                            contentDescription = heroReading.def.title,
                             modifier = GlanceModifier
                                 .size(42.dp)
-                                .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
+                                .clickable(DeepLinks.openSection("metric:${heroReading.def.id}"))
                         )
-                        Spacer(modifier = GlanceModifier.width(10.dp))
-                        Column(
-                            modifier = GlanceModifier
-                                .defaultWeight()
-                                .clickable(DeepLinks.openSection(DeepLinks.SECTION_READINESS))
-                        ) {
+                        Spacer(modifier = GlanceModifier.width(9.dp))
+                        Column(modifier = GlanceModifier.defaultWeight()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = heroReading.def.shortLabel,
+                                    style = TextStyle(
+                                        color = WidgetPalette.resolveAccent(heroReading.accentKey),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    modifier = GlanceModifier.clickable(
+                                        DeepLinks.openSection("metric:${heroReading.def.id}")
+                                    )
+                                )
+                                Text(
+                                    text = " · ",
+                                    style = TextStyle(color = WidgetPalette.TextMuted, fontSize = 10.sp)
+                                )
                                 if (ai != null) {
                                     Text(
                                         text = ai.runBadgeLabel(),
                                         style = TextStyle(
                                             color = WidgetPalette.verdictColor(ai.runStatus),
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        modifier = GlanceModifier.clickable(
+                                            DeepLinks.openSection(DeepLinks.SECTION_READINESS)
                                         )
                                     )
                                     Text(
                                         text = " · ",
-                                        style = TextStyle(color = WidgetPalette.TextMuted, fontSize = 11.sp)
+                                        style = TextStyle(color = WidgetPalette.TextMuted, fontSize = 10.sp)
                                     )
                                     Text(
                                         text = ai.strengthBadgeLabel(),
                                         style = TextStyle(
                                             color = WidgetPalette.verdictColor(ai.strengthStatus),
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        modifier = GlanceModifier.clickable(
+                                            DeepLinks.openSection(DeepLinks.SECTION_STRENGTH)
                                         )
                                     )
                                 } else {
@@ -172,21 +223,41 @@ class GarminCompactWidget : GlanceAppWidget() {
                                         text = snapshot.trainingStatus.status.uppercase(),
                                         style = TextStyle(
                                             color = WidgetPalette.statusColor(snapshot.trainingStatus.status),
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold
-                                        )
+                                        ),
+                                        maxLines = 1
                                     )
                                 }
                             }
-                            Spacer(modifier = GlanceModifier.height(2.dp))
-                            Text(
-                                text = "VO2 ${snapshot.fitness.vo2WithTrend()} · BB ${snapshot.sensors.bodyBattery ?: "--"} · ${snapshot.readiness.recoveryHours?.let { "${it.toInt()}h" } ?: "--"} recov · R${snapshot.weekly.runsCount}/${config.weeklyRunsGoal}",
-                                style = TextStyle(
-                                    color = WidgetPalette.TextSecondary,
-                                    fontSize = 10.sp
-                                ),
-                                maxLines = 1
-                            )
+                            if (shownPills.isNotEmpty()) {
+                                Spacer(modifier = GlanceModifier.height(3.dp))
+                                Row(
+                                    modifier = GlanceModifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    shownPills.forEachIndexed { idx, reading ->
+                                        if (idx > 0) Spacer(modifier = GlanceModifier.width(4.dp))
+                                        Box(
+                                            modifier = GlanceModifier
+                                                .background(WidgetPalette.BgTile)
+                                                .cornerRadius(9.dp)
+                                                .clickable(DeepLinks.openSection("metric:${reading.def.id}"))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "${reading.def.shortLabel} ${reading.compactValue}",
+                                                style = TextStyle(
+                                                    color = WidgetPalette.resolveAccent(reading.accentKey),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         Spacer(modifier = GlanceModifier.width(6.dp))
@@ -206,7 +277,7 @@ class GarminCompactWidget : GlanceAppWidget() {
                         }
                     }
 
-                    if (size.height >= 100.dp && ai != null && ai.summary.isNotBlank()) {
+                    if (size.height >= 100.dp && config.widgetShowAiBrief && ai != null && ai.summary.isNotBlank()) {
                         Spacer(modifier = GlanceModifier.height(6.dp))
                         Row(
                             modifier = GlanceModifier

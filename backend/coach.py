@@ -1,3 +1,4 @@
+import concurrent.futures
 import json
 import logging
 import math
@@ -1821,10 +1822,66 @@ def _resolve_garmin_exercise(name: str, query: Optional[str] = None) -> Tuple[st
     return "TOTAL_BODY", ""
 
 
+def _queue_workout_to_watch(
+    client: Garmin,
+    workout_id: int,
+    workout_name: str,
+    cached_device: Optional[Tuple[Optional[int], Optional[str]]] = None,
+) -> Tuple[bool, Optional[int], Optional[str]]:
+    """Queue a priority-1 FIT workout directly to the watch without redundant round-trips."""
+    dev_id: Optional[int] = None
+    dev_name: Optional[str] = None
+    if cached_device is not None:
+        raw_id, raw_name = cached_device
+        if raw_id is not None:
+            try:
+                dev_id = int(raw_id)
+            except (TypeError, ValueError):
+                dev_id = None
+        dev_name = raw_name
+
+    if dev_id is None:
+        try:
+            last_dev = client.get_device_last_used() or {}
+            raw_id = last_dev.get("userDeviceId")
+            if raw_id is not None:
+                dev_id = int(raw_id)
+            dev_name = last_dev.get("lastUsedDeviceName") or dev_name
+        except Exception as exc:
+            logger.info("get_device_last_used failed while queueing workout %s: %s", workout_id, exc)
+
+    if dev_id is not None:
+        try:
+            payload = [
+                {
+                    "deviceId": int(dev_id),
+                    "messageUrl": f"workout-service/workout/FIT/{int(workout_id)}",
+                    "messageType": "workouts",
+                    "groupName": None,
+                    "messageName": workout_name[:75],
+                    "priority": 1,
+                    "fileType": "FIT",
+                    "metaDataId": int(workout_id),
+                }
+            ]
+            client.client.post("connectapi", client.garmin_connect_devicemessage_url, json=payload, api=True)
+            return True, dev_id, dev_name
+        except Exception as exc:
+            logger.warning("Direct watch queue failed for workout %s on device %s: %s", workout_id, dev_id, exc)
+
+    try:
+        client.send_scheduled_workouts_to_devices()
+        return True, dev_id, dev_name
+    except Exception as exc:
+        logger.warning("Fallback send_scheduled_workouts_to_devices failed for workout %s: %s", workout_id, exc)
+        return False, dev_id, dev_name
+
+
 def push_run_workout_to_garmin(
     client: Garmin,
     run_workout: Dict[str, Any],
     schedule_date: str,
+    cached_device: Optional[Tuple[Optional[int], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Convert a suggested running workout to Garmin RunningWorkout, upload & schedule it."""
     steps_raw = run_workout.get("steps") or []
@@ -1919,12 +1976,27 @@ def push_run_workout_to_garmin(
     uploaded = client.upload_running_workout(workout)
     workout_id = uploaded.get("workoutId")
     scheduled = False
-    if workout_id and schedule_date:
-        try:
-            client.schedule_workout(workout_id, schedule_date)
-            scheduled = True
-        except Exception as exc:
-            logger.warning("Uploaded run workout %s but schedule_workout failed: %s", workout_id, exc)
+    queued_to_watch = False
+    dev_id: Optional[int] = None
+    dev_name: Optional[str] = None
+    if workout_id:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_sched = (
+                pool.submit(client.schedule_workout, workout_id, schedule_date)
+                if schedule_date
+                else None
+            )
+            f_queue = pool.submit(_queue_workout_to_watch, client, int(workout_id), title, cached_device)
+            if f_sched is not None:
+                try:
+                    f_sched.result()
+                    scheduled = True
+                except Exception as exc:
+                    logger.warning("Uploaded run workout %s but schedule_workout failed: %s", workout_id, exc)
+            try:
+                queued_to_watch, dev_id, dev_name = f_queue.result()
+            except Exception as exc:
+                logger.warning("Uploaded run workout %s but watch queue failed: %s", workout_id, exc)
 
     return {
         "status": "ok",
@@ -1933,6 +2005,9 @@ def push_run_workout_to_garmin(
         "workout_name": title,
         "scheduled": scheduled,
         "scheduled_date": schedule_date if scheduled else None,
+        "queued_to_watch": queued_to_watch,
+        "device_id": dev_id,
+        "device_name": dev_name,
         "garmin_url": f"https://connect.garmin.com/modern/workout/{workout_id}" if workout_id else None,
     }
 
@@ -1941,6 +2016,7 @@ def push_strength_workout_to_garmin(
     client: Garmin,
     strength_workout: Dict[str, Any],
     schedule_date: str,
+    cached_device: Optional[Tuple[Optional[int], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Convert a suggested hybrid strength workout to Garmin StrengthWorkout, upload & schedule it."""
     blocks = strength_workout.get("blocks") or []
@@ -2017,12 +2093,27 @@ def push_strength_workout_to_garmin(
     uploaded = client.upload_strength_workout(workout)
     workout_id = uploaded.get("workoutId")
     scheduled = False
-    if workout_id and schedule_date:
-        try:
-            client.schedule_workout(workout_id, schedule_date)
-            scheduled = True
-        except Exception as exc:
-            logger.warning("Uploaded strength workout %s but schedule_workout failed: %s", workout_id, exc)
+    queued_to_watch = False
+    dev_id: Optional[int] = None
+    dev_name: Optional[str] = None
+    if workout_id:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_sched = (
+                pool.submit(client.schedule_workout, workout_id, schedule_date)
+                if schedule_date
+                else None
+            )
+            f_queue = pool.submit(_queue_workout_to_watch, client, int(workout_id), title, cached_device)
+            if f_sched is not None:
+                try:
+                    f_sched.result()
+                    scheduled = True
+                except Exception as exc:
+                    logger.warning("Uploaded strength workout %s but schedule_workout failed: %s", workout_id, exc)
+            try:
+                queued_to_watch, dev_id, dev_name = f_queue.result()
+            except Exception as exc:
+                logger.warning("Uploaded strength workout %s but watch queue failed: %s", workout_id, exc)
 
     return {
         "status": "ok",
@@ -2031,5 +2122,8 @@ def push_strength_workout_to_garmin(
         "workout_name": title,
         "scheduled": scheduled,
         "scheduled_date": schedule_date if scheduled else None,
+        "queued_to_watch": queued_to_watch,
+        "device_id": dev_id,
+        "device_name": dev_name,
         "garmin_url": f"https://connect.garmin.com/modern/workout/{workout_id}" if workout_id else None,
     }

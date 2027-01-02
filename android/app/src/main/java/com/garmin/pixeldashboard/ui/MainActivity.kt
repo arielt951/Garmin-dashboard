@@ -9,7 +9,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -38,11 +40,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,6 +57,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +68,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -81,22 +90,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import android.app.Activity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garmin.pixeldashboard.BuildConfig
 import com.garmin.pixeldashboard.data.CoachPlan
+import com.garmin.pixeldashboard.data.DashboardConfig
 import com.garmin.pixeldashboard.data.DashboardRepository
 import com.garmin.pixeldashboard.data.DashboardSnapshot
 import com.garmin.pixeldashboard.data.DashboardStore
 import com.garmin.pixeldashboard.data.LoadBand
 import com.garmin.pixeldashboard.data.LoginOutcome
+import com.garmin.pixeldashboard.data.MetricCatalog
+import com.garmin.pixeldashboard.data.MetricCategory
+import com.garmin.pixeldashboard.data.MetricReading
 import com.garmin.pixeldashboard.data.PushWorkoutResponse
 import com.garmin.pixeldashboard.data.StrengthProgressionReport
 import com.garmin.pixeldashboard.data.StrengthSetEditItem
@@ -106,6 +124,7 @@ import com.garmin.pixeldashboard.data.TrainingProfileUpdateRequest
 import com.garmin.pixeldashboard.data.TrendsReport
 import com.garmin.pixeldashboard.widget.DarkAppColors
 import com.garmin.pixeldashboard.widget.DeepLinks
+import com.garmin.pixeldashboard.widget.GarminAppLauncher
 import com.garmin.pixeldashboard.widget.GarminCompactWidgetReceiver
 import com.garmin.pixeldashboard.widget.GarminFullWidgetReceiver
 import com.garmin.pixeldashboard.widget.LightAppColors
@@ -116,9 +135,18 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val deepLinkSection = mutableStateOf<String?>(null)
 
+    private fun handleGarminLaunchExtra(intent: Intent?) {
+        val garminUrl = intent?.getStringExtra(GarminAppLauncher.EXTRA_OPEN_GARMIN_URL)
+        if (!garminUrl.isNullOrBlank()) {
+            intent.removeExtra(GarminAppLauncher.EXTRA_OPEN_GARMIN_URL)
+            GarminAppLauncher.openInGarminConnect(this, garminUrl)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         deepLinkSection.value = intent?.getStringExtra(DeepLinks.EXTRA_SECTION)
+        handleGarminLaunchExtra(intent)
         enableEdgeToEdge()
         setContent {
             val themeStored by DashboardStore.stateFlow(applicationContext).collectAsState(initial = null)
@@ -143,6 +171,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(DeepLinks.EXTRA_SECTION)?.let { section ->
             deepLinkSection.value = section
         }
+        handleGarminLaunchExtra(intent)
     }
 }
 
@@ -203,6 +232,8 @@ private fun GarminDashboardApp(
     var isSyncing by remember { mutableStateOf(false) }
     var statusNote by remember { mutableStateOf<String?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showCustomizeSheet by remember { mutableStateOf(false) }
+    var customizeInitialTab by remember { mutableIntStateOf(0) } // 0=Today, 1=Widgets
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Today, 1=Coach, 2=Routes, 3=Trends
     var trendsSubTab by remember { mutableIntStateOf(0) } // 0=Recovery & Load, 1=Strength & Workouts
     var isLoadingCoach by remember { mutableStateOf(false) }
@@ -341,21 +372,10 @@ private fun GarminDashboardApp(
 
     val snapshot = stored?.snapshot ?: DashboardSnapshot.samplePlaceholder()
     val isLive = stored?.snapshot != null
+    val activeConfig = stored?.config ?: DashboardConfig()
 
     val openGarminUrl: (String) -> Unit = { url ->
-        runCatching {
-            val parsed = Uri.parse(url.trim())
-            val validGarminHost = parsed.scheme.equals("https", ignoreCase = true) &&
-                (parsed.host.equals("connect.garmin.com", ignoreCase = true) ||
-                    parsed.host?.endsWith(".garmin.com", ignoreCase = true) == true)
-            require(validGarminHost) { "Blocked non-Garmin URL." }
-            val viewIntent = Intent(Intent.ACTION_VIEW, parsed).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(viewIntent)
-        }.onFailure {
-            statusNote = "Could not open Garmin Connect: ${it.message}"
-        }
+        statusNote = GarminAppLauncher.openInGarminConnect(context, url)
     }
 
     val openMapsUrl: (String) -> Unit = { url ->
@@ -593,6 +613,7 @@ private fun GarminDashboardApp(
 
     DashboardScaffold(
         snapshot = snapshot,
+        config = activeConfig,
         coachPlan = stored?.coachPlan,
         trainingProfile = stored?.trainingProfile,
         selectedTrendsRange = selectedTrendsRange,
@@ -639,6 +660,10 @@ private fun GarminDashboardApp(
             selectedTab = 2
         },
         onOpenSettings = { showSettingsSheet = true },
+        onOpenCustomize = {
+            customizeInitialTab = 0
+            showCustomizeSheet = true
+        },
         onManualRefresh = {
             when (selectedTab) {
                 1 -> triggerCoachRefresh(true)
@@ -714,8 +739,47 @@ private fun GarminDashboardApp(
             onWeeklyStrengthGoalChange = { weeklyStrengthGoal = it },
             onSaveAndSync = triggerSaveAndSync,
             onPinWidget = pinWidget,
+            onOpenCustomizeStudio = {
+                customizeInitialTab = 1
+                showSettingsSheet = false
+                showCustomizeSheet = true
+            },
             onSignOut = triggerSignOut,
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showCustomizeSheet) {
+        CustomizeDashboardSheet(
+            config = activeConfig,
+            initialTab = customizeInitialTab,
+            onSaveTodayLayout = { metrics, showAiBrief, showWeeklySplit, showRecentSessions ->
+                scope.launch {
+                    DashboardStore.saveTodayLayout(
+                        context = context,
+                        metrics = metrics,
+                        showAiBrief = showAiBrief,
+                        showWeeklySplit = showWeeklySplit,
+                        showRecentSessions = showRecentSessions
+                    )
+                }
+            },
+            onSaveWidgetLayout = { sizePreset, metrics, showLoadBar, showAiBrief, showRecentSessions, showExtraMetrics ->
+                scope.launch {
+                    DashboardStore.saveWidgetLayout(
+                        context = context,
+                        sizePreset = sizePreset,
+                        metrics = metrics,
+                        showLoadBar = showLoadBar,
+                        showAiBrief = showAiBrief,
+                        showRecentSessions = showRecentSessions,
+                        showExtraMetrics = showExtraMetrics
+                    )
+                    DashboardRepository.refreshAllWidgets(context)
+                }
+            },
+            onPinWidget = pinWidget,
+            onDismiss = { showCustomizeSheet = false }
         )
     }
 
@@ -735,6 +799,7 @@ private fun GarminDashboardApp(
 @Composable
 fun DashboardScaffold(
     snapshot: DashboardSnapshot,
+    config: DashboardConfig = DashboardConfig(),
     coachPlan: CoachPlan?,
     trainingProfile: TrainingProfile?,
     selectedTrendsRange: String,
@@ -769,6 +834,7 @@ fun DashboardScaffold(
     onStartLiveStrength: (SuggestedStrengthWorkout) -> Unit,
     onOpenRoutePlanner: (Double) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenCustomize: () -> Unit = {},
     onManualRefresh: () -> Unit,
     onRefreshCoach: (Boolean) -> Unit,
     onRefineCoach: (String, String) -> Unit,
@@ -929,9 +995,11 @@ fun DashboardScaffold(
                         when (selectedTab) {
                             0 -> TodayTabContent(
                                 snapshot = snapshot,
+                                config = config,
                                 enabledSports = (coachPlan?.trainingProfile ?: trainingProfile)?.enabledSports ?: emptyList(),
                                 weeklyRunsGoal = weeklyRunsGoal,
                                 weeklyStrengthGoal = weeklyStrengthGoal,
+                                onOpenCustomize = onOpenCustomize,
                                 onOpenSection = onOpenSection,
                                 onOpenGarminUrl = onOpenGarminUrl
                             )
@@ -1086,423 +1154,675 @@ private fun FloatingPillBottomBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TodayTabContent(
     snapshot: DashboardSnapshot,
+    config: DashboardConfig,
     enabledSports: List<String>,
     weeklyRunsGoal: Int,
     weeklyStrengthGoal: Int,
+    onOpenCustomize: () -> Unit,
     onOpenSection: (String) -> Unit,
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
-    val rdy = snapshot.readiness.score
-    val bb = snapshot.sensors.bodyBattery
-    val rdyAccent = palette.readinessColor(rdy)
+    val metricIds = config.todayMetrics.ifEmpty { MetricCatalog.DEFAULT_TODAY_METRICS }
+    val readings = remember(metricIds, snapshot) {
+        metricIds.map { MetricCatalog.read(it, snapshot) }
+    }
+    var expandAiBrief by remember { mutableStateOf(false) }
 
-    // 1. Asymmetric Pixel Expressive Bento Hero Grid
+    // Compact header row with Customize pill + active metric count badge
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left Tall Readiness Tile (3 cols)
-        Column(
-            modifier = Modifier
-                .weight(3f)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(26.dp))
-                .background(palette.bentoEmeraldBg)
-                .clickable { onOpenSection(DeepLinks.SECTION_READINESS) }
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+        Text(
+            text = snapshot.date.ifBlank { "TODAY" }.uppercase(),
+            color = palette.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        )
+        Surface(
+            onClick = onOpenCustomize,
+            shape = RoundedCornerShape(999.dp),
+            color = palette.bgTile,
+            border = BorderStroke(1.dp, palette.trackBg)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Customize Today",
+                    tint = palette.cyan,
+                    modifier = Modifier.size(14.dp)
+                )
                 Text(
-                    text = "Readiness",
-                    color = rdyAccent,
-                    fontSize = 12.sp,
+                    text = "Customize",
+                    color = palette.textPrimary,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(rdyAccent)
-                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                        .background(palette.bentoBlueBg)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
                 ) {
                     Text(
-                        text = snapshot.readiness.level.lowercase().replaceFirstChar { it.uppercase() },
-                        color = palette.onAccentButton,
+                        text = "${readings.size}",
+                        color = palette.cyan,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
-            Row(
+        }
+    }
+
+    // 1. Collapsible AI Verdict Strip (verdict pills only; summary expands on tap)
+    if (config.todayShowAiBrief) {
+        snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable { expandAiBrief = !expandAiBrief },
+                colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                shape = RoundedCornerShape(22.dp)
             ) {
-                Text(
-                    text = rdy?.toString() ?: "--",
-                    color = palette.textPrimary,
-                    fontSize = 40.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                CircularRingGauge(
-                    progress = ((rdy ?: 0) / 100f).coerceIn(0f, 1f),
-                    ringColor = rdyAccent,
-                    valueText = "",
-                    labelText = "",
-                    size = 56.dp,
-                    strokeWidth = 6.dp,
-                    showCenterText = false
-                )
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.cyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        StatusPill(ai.runBadgeLabel(), palette.verdictColor(ai.runStatus), palette.bgPill)
+                        StatusPill(ai.strengthBadgeLabel(), palette.verdictColor(ai.strengthStatus), palette.bgPill)
+                        Spacer(modifier = Modifier.weight(1f))
+                        Icon(
+                            imageVector = if (expandAiBrief) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expandAiBrief) "Collapse brief" else "Expand brief",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    AnimatedVisibility(visible = expandAiBrief) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HorizontalDivider(color = palette.trackBg)
+                            Text(
+                                text = ai.summary,
+                                color = palette.textSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                            Text(
+                                text = "Tap for recovery breakdown ›",
+                                color = palette.cyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { onOpenSection(DeepLinks.SECTION_READINESS) }
+                            )
+                        }
+                    }
+                }
             }
-            Text(
-                text = snapshot.readiness.recoveryHours?.let {
-                    "${it.toInt()}h recovery · Tap for breakdown"
-                } ?: "Tap for recovery breakdown",
-                color = palette.textSecondary,
-                fontSize = 11.sp,
-                maxLines = 2
-            )
         }
+    }
 
-        // Right Stacked Tiles (2 cols)
-        Column(
+    // 2. Dynamic Hero Bento Grid (First 2 metrics = Visual Gauge Cards)
+    val heroReadings = readings.take(2)
+    if (heroReadings.isNotEmpty()) {
+        Row(
             modifier = Modifier
-                .weight(2f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(palette.bentoBlueBg)
-                    .clickable { onOpenSection(DeepLinks.SECTION_SENSORS) }
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "Body Battery",
-                    color = palette.cyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = bb?.toString() ?: "--",
-                    color = palette.textPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = "RHR ${snapshot.sensors.restingHr ?: "--"} bpm",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(palette.bentoAmberBg)
-                    .clickable { onOpenSection(DeepLinks.SECTION_LOAD) }
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "Load Ratio",
-                    color = palette.amber,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = snapshot.trainingStatus.loadRatio?.toString() ?: "--",
-                    color = palette.textPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-                Text(
-                    text = snapshot.trainingStatus.acwrStatus
-                        .lowercase()
-                        .replace("_", " ")
-                        .replaceFirstChar { it.uppercase() },
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1
+            heroReadings.forEachIndexed { idx, reading ->
+                val accent = MetricCatalog.resolveAccent(reading.accentKey, palette)
+                val bg = when (reading.accentKey.lowercase()) {
+                    "emerald" -> palette.bentoEmeraldBg
+                    "amber" -> palette.bentoAmberBg
+                    "cyan", "blue" -> palette.bentoBlueBg
+                    else -> if (idx == 0) palette.bentoEmeraldBg else palette.bentoBlueBg
+                }
+                TodayHeroGaugeCard(
+                    reading = reading,
+                    accent = accent,
+                    containerColor = bg,
+                    onClick = { onOpenSection("metric:${reading.def.id}") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
             }
         }
     }
 
-    // 2. Compact 3-Tile Tonal Biometric Strip
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        val hrvDisplay = snapshot.recoveryDetails.hrvWeeklyAvg?.let { "$it ms" }
-            ?: snapshot.recoveryDetails.hrvStatus?.lowercase()?.replaceFirstChar { it.uppercase() }
-            ?: "--"
-        BentoBiometricTile(
-            label = "HRV",
-            value = hrvDisplay,
-            onClick = { onOpenSection(DeepLinks.SECTION_READINESS) },
-            modifier = Modifier.weight(1f)
-        )
-        BentoBiometricTile(
-            label = "VO2 Max",
-            value = snapshot.fitness.vo2WithTrend(),
-            onClick = { onOpenSection(DeepLinks.SECTION_VO2MAX) },
-            modifier = Modifier.weight(1f)
-        )
-        BentoBiometricTile(
-            label = "Sleep",
-            value = snapshot.recoveryDetails.sleepScore?.let { "Score $it" } ?: "--",
-            onClick = { onOpenSection(DeepLinks.SECTION_SENSORS) },
-            modifier = Modifier.weight(1f)
-        )
+    // 3. Remaining Metrics (3rd..Nth) in a clean 2-column Bento grid
+    val gridReadings = readings.drop(2)
+    gridReadings.chunked(2).forEach { pair ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            pair.forEach { reading ->
+                val accent = MetricCatalog.resolveAccent(reading.accentKey, palette)
+                TodayCompactMetricCard(
+                    reading = reading,
+                    accent = accent,
+                    onClick = { onOpenSection("metric:${reading.def.id}") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+            }
+        }
     }
 
-    // 3. Coach Morning Brief Bento Card
-    snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
+    // 4. Visual Weekly Split Card (dots + progress bar + active extra-sport badges)
+    if (config.todayShowWeeklySplit) {
+        val totalGoal = (weeklyRunsGoal + weeklyStrengthGoal).coerceAtLeast(1)
+        val doneSessions = (snapshot.weekly.runsCount + snapshot.weekly.strengthCount).coerceAtMost(totalGoal)
+        val pct = ((doneSessions.toFloat() / totalGoal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val activeExtraBadges = snapshot.recentExtraActivities
+            .filter { it.sport in enabledSports }
+            .map { it.sportLabel }
+            .distinct()
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onOpenSection(DeepLinks.SECTION_READINESS) },
+                .clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
             colors = CardDefaults.cardColors(containerColor = palette.bgTile),
             shape = RoundedCornerShape(24.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.cyan,
-                        modifier = Modifier.size(16.dp)
-                    )
                     Text(
-                        text = "Coach Morning Brief",
-                        color = palette.cyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "WEEKLY SPLIT",
+                        color = palette.textMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
                     )
-                    Spacer(modifier = Modifier.weight(1f))
-                    StatusPill(ai.runBadgeLabel(), palette.verdictColor(ai.runStatus), palette.bgPill)
-                    StatusPill(ai.strengthBadgeLabel(), palette.verdictColor(ai.strengthStatus), palette.bgPill)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.bentoEmeraldBg)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "$pct%",
+                            color = palette.emerald,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-                Text(
-                    text = ai.summary,
-                    color = palette.textSecondary,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp
-                )
+
+                // Dot indicators row for Runs & Strength
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GoalDotsGroup(
+                        label = "RUN",
+                        done = snapshot.weekly.runsCount,
+                        goal = weeklyRunsGoal,
+                        activeColor = palette.cyan
+                    )
+                    GoalDotsGroup(
+                        label = "LIFT",
+                        done = snapshot.weekly.strengthCount,
+                        goal = weeklyStrengthGoal,
+                        activeColor = palette.amber
+                    )
+                }
+
+                // Intensity minutes bar
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Intensity Mins",
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${snapshot.weekly.intensityMinutes} / ${snapshot.weekly.intensityGoal}",
+                            color = palette.emerald,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { snapshot.weekly.progressFraction() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = palette.emerald,
+                        trackColor = palette.trackBg
+                    )
+                }
+
+                if (activeExtraBadges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        activeExtraBadges.forEach { sportLabel ->
+                            StatusPill(sportLabel.uppercase(), palette.emerald, palette.bentoEmeraldBg)
+                        }
+                    }
+                }
             }
         }
     }
 
-    // 4. Weekly Consistency Pill Card
-    val totalGoal = (weeklyRunsGoal + weeklyStrengthGoal).coerceAtLeast(1)
-    val doneSessions = (snapshot.weekly.runsCount + snapshot.weekly.strengthCount).coerceAtMost(totalGoal)
-    val pct = ((doneSessions.toFloat() / totalGoal.toFloat()) * 100f).toInt().coerceIn(0, 100)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
-        colors = CardDefaults.cardColors(containerColor = palette.bgPill),
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Weekly Consistency",
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Runs ${snapshot.weekly.runsCount}/$weeklyRunsGoal · Strength ${snapshot.weekly.strengthCount}/$weeklyStrengthGoal · ${snapshot.weekly.intensityMinutes}/${snapshot.weekly.intensityGoal} min",
-                        color = palette.textSecondary,
-                        fontSize = 12.sp
-                    )
+    // 5. Recent Sessions Visual Strip
+    if (config.todayShowRecentSessions) {
+        val lastRun = snapshot.lastRun ?: snapshot.latestActivity
+        val lastStrength = snapshot.lastStrength
+        val extraActs = snapshot.recentExtraActivities.filter { it.sport in enabledSports }
+
+        if (lastRun != null || lastStrength != null || extraActs.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "RECENT SESSIONS",
+                    color = palette.textMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                if (lastRun != null || lastStrength != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        lastRun?.let { run ->
+                            val primaryMetric = if (run.distanceMeters >= 100.0) {
+                                String.format("%.1f km", run.distanceMeters / 1000.0)
+                            } else {
+                                run.durationDisplay()
+                            }
+                            val chipLabel = run.paceDisplay ?: run.durationDisplay()
+                            RecentSessionTile(
+                                tag = "RUN · ${run.shortDate()}",
+                                bigValue = primaryMetric,
+                                chipText = chipLabel,
+                                accent = palette.cyan,
+                                garminUrl = run.resolvedGarminUrl(),
+                                onClick = { onOpenSection(DeepLinks.SECTION_RUN) },
+                                onOpenGarmin = onOpenGarminUrl,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                        lastStrength?.let { lift ->
+                            val chipLabel = if (lift.totalVolumeKg > 0) {
+                                "${String.format("%,d", lift.totalVolumeKg)} kg"
+                            } else {
+                                "${lift.totalReps} reps"
+                            }
+                            RecentSessionTile(
+                                tag = "LIFT · ${lift.shortDate()}",
+                                bigValue = "${lift.totalSets} sets",
+                                chipText = chipLabel,
+                                accent = palette.amber,
+                                garminUrl = lift.resolvedGarminUrl(),
+                                onClick = { onOpenSection(DeepLinks.SECTION_STRENGTH) },
+                                onOpenGarmin = onOpenGarminUrl,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
                 }
+                if (extraActs.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        extraActs.forEach { ex ->
+                            Surface(
+                                onClick = { ex.resolvedGarminUrl()?.let(onOpenGarminUrl) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.bgTile
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = "${ex.sportLabel} · ${ex.shortDate()}",
+                                        color = palette.emerald,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (ex.resolvedGarminUrl() != null) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = "Open Garmin Connect App",
+                                            tint = palette.emerald,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayHeroGaugeCard(
+    reading: MetricReading,
+    accent: Color,
+    containerColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(26.dp))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = reading.def.shortLabel,
+                color = accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (reading.subtitle.isNotBlank()) {
                 Box(
                     modifier = Modifier
+                        .padding(start = 4.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(palette.bentoEmeraldBg)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .background(accent.copy(alpha = 0.18f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "$pct%",
-                        color = palette.emerald,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        text = reading.subtitle,
+                        color = accent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            LinearProgressIndicator(
-                progress = { snapshot.weekly.progressFraction() },
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = reading.primaryValue,
+                color = palette.textPrimary,
+                fontSize = if (reading.primaryValue.length >= 6) 24.sp else 32.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            val progressValue = reading.progress
+            if (progressValue != null) {
+                CircularRingGauge(
+                    progress = progressValue,
+                    ringColor = accent,
+                    valueText = "",
+                    labelText = "",
+                    size = 46.dp,
+                    strokeWidth = 5.5.dp,
+                    showCenterText = false
+                )
+            } else {
+                // Sleek minimal accent ring emblem when metric has no bounded 0..1 progress
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(40.dp)) {
+                        val strokePx = 4.dp.toPx()
+                        val inset = strokePx / 2f
+                        drawArc(
+                            color = accent.copy(alpha = 0.25f),
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - strokePx, size.height - strokePx),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                        drawCircle(
+                            color = accent,
+                            radius = 5.dp.toPx(),
+                            center = center
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayCompactMetricCard(
+    reading: MetricReading,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(palette.bgTile)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = reading.def.shortLabel,
+                color = palette.textMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (reading.subtitle.isNotBlank()) {
+                Text(
+                    text = reading.subtitle,
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
+        }
+        Text(
+            text = reading.primaryValue,
+            color = palette.textPrimary,
+            fontSize = if (reading.primaryValue.length >= 7) 18.sp else 22.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        LinearProgressIndicator(
+            progress = { (reading.progress ?: 1f).coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = if (reading.progress != null) accent else accent.copy(alpha = 0.45f),
+            trackColor = palette.trackBg
+        )
+    }
+}
+
+@Composable
+private fun GoalDotsGroup(
+    label: String,
+    done: Int,
+    goal: Int,
+    activeColor: Color
+) {
+    val palette = LocalAppColors.current
+    val count = goal.coerceAtLeast(1).coerceAtMost(7)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = label,
+            color = palette.textSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
+        repeat(count) { idx ->
+            val filled = idx < done
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = palette.emerald,
-                trackColor = palette.trackBg
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(if (filled) activeColor else palette.trackBg)
             )
         }
+        Text(
+            text = "$done/$goal",
+            color = if (done >= goal && goal > 0) palette.emerald else palette.textMuted,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
+}
 
-    // 5. Training Status & Load Focus Bento Card
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
-        colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(24.dp)
+@Composable
+private fun RecentSessionTile(
+    tag: String,
+    bigValue: String,
+    chipText: String,
+    accent: Color,
+    garminUrl: String?,
+    onClick: () -> Unit,
+    onOpenGarmin: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(palette.bgTile)
+            .clickable(onClick = onClick)
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Training Status", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = snapshot.trainingStatus.status,
-                        color = palette.statusColor(snapshot.trainingStatus.status),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                StatusPill(
-                    text = snapshot.loadFocus.feedback.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() },
-                    color = if (snapshot.loadFocus.feedback.equals("BALANCED", true)) palette.emerald else palette.amber,
-                    bg = palette.bgPill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = tag,
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (garminUrl != null) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = "Open Garmin Connect App",
+                    tint = accent,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clickable { onOpenGarmin(garminUrl) }
                 )
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        "Acute ${snapshot.trainingStatus.acuteLoad ?: "--"} · Chronic ${snapshot.trainingStatus.chronicLoad ?: "--"}",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp
-                    )
-                    Text(
-                        "Optimal ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"}",
-                        color = palette.acwrColor(snapshot.trainingStatus.acwrStatus),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                OptimalLoadZoneBar(
-                    acuteLoad = snapshot.trainingStatus.acuteLoad,
-                    optimalMin = snapshot.trainingStatus.optimalMin,
-                    optimalMax = snapshot.trainingStatus.optimalMax,
-                    markerColor = palette.acwrColor(snapshot.trainingStatus.acwrStatus)
-                )
-            }
-
-            HorizontalDivider(color = palette.trackBg)
-            LoadBandRow("Low Aerobic", snapshot.loadFocus.aerobicLow)
-            LoadBandRow("High Aerobic", snapshot.loadFocus.aerobicHigh)
-            LoadBandRow("Anaerobic", snapshot.loadFocus.anaerobic)
         }
-    }
-
-    // 6. Recent Sessions Bento Card
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Recent Sessions", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            (snapshot.lastRun ?: snapshot.latestActivity)?.let { run ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_RUN) },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Latest Run · ${run.shortDate()}", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(run.summaryLine(), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    run.resolvedGarminUrl()?.let { url ->
-                        TextButton(onClick = { onOpenGarminUrl(url) }) {
-                            Text("Garmin", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(3.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(13.dp))
-                        }
-                    }
-                }
-            }
-            snapshot.lastStrength?.let { lift ->
-                HorizontalDivider(color = palette.trackBg)
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_STRENGTH) },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Last Strength · ${lift.shortDate()}", color = palette.amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(lift.summaryLine, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                    lift.resolvedGarminUrl()?.let { url ->
-                        TextButton(onClick = { onOpenGarminUrl(url) }) {
-                            Text("Garmin", color = palette.amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(3.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.amber, modifier = Modifier.size(13.dp))
-                        }
-                    }
-                }
-            }
-            val extraActs = snapshot.recentExtraActivities.filter { it.sport in enabledSports }
-            extraActs.forEach { ex ->
-                HorizontalDivider(color = palette.trackBg)
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { ex.resolvedGarminUrl()?.let { onOpenGarminUrl(it) } },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${ex.sportLabel} · ${ex.shortDate()}", color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(ex.summaryLine(), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                    ex.resolvedGarminUrl()?.let { url ->
-                        TextButton(onClick = { onOpenGarminUrl(url) }) {
-                            Text("Garmin", color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.width(3.dp))
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(13.dp))
-                        }
-                    }
-                }
-            }
+        Text(
+            text = bigValue,
+            color = palette.textPrimary,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(palette.bgPill)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = chipText,
+                color = palette.textSecondary,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1782,6 +2102,521 @@ private fun WidgetsTabContent(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
+private fun CustomizeDashboardSheet(
+    config: DashboardConfig,
+    initialTab: Int,
+    onSaveTodayLayout: (
+        metrics: List<String>,
+        showAiBrief: Boolean,
+        showWeeklySplit: Boolean,
+        showRecentSessions: Boolean
+    ) -> Unit,
+    onSaveWidgetLayout: (
+        sizePreset: String,
+        metrics: List<String>,
+        showLoadBar: Boolean,
+        showAiBrief: Boolean,
+        showRecentSessions: Boolean,
+        showExtraMetrics: Boolean
+    ) -> Unit,
+    onPinWidget: (Class<*>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAppColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+
+    var todayMetrics by remember {
+        mutableStateOf(config.todayMetrics.ifEmpty { MetricCatalog.DEFAULT_TODAY_METRICS })
+    }
+    var todayShowAiBrief by remember { mutableStateOf(config.todayShowAiBrief) }
+    var todayShowWeeklySplit by remember { mutableStateOf(config.todayShowWeeklySplit) }
+    var todayShowRecentSessions by remember { mutableStateOf(config.todayShowRecentSessions) }
+
+    var widgetSizePreset by remember { mutableStateOf(config.widgetSizePreset.ifBlank { "auto" }) }
+    var widgetMetrics by remember {
+        mutableStateOf(config.widgetMetrics.ifEmpty { MetricCatalog.DEFAULT_WIDGET_METRICS })
+    }
+    var widgetShowLoadBar by remember { mutableStateOf(config.widgetShowLoadBar) }
+    var widgetShowAiBrief by remember { mutableStateOf(config.widgetShowAiBrief) }
+    var widgetShowRecentSessions by remember { mutableStateOf(config.widgetShowRecentSessions) }
+    var widgetShowExtraMetrics by remember { mutableStateOf(config.widgetShowExtraMetrics) }
+
+    val persistToday: () -> Unit = {
+        onSaveTodayLayout(todayMetrics, todayShowAiBrief, todayShowWeeklySplit, todayShowRecentSessions)
+    }
+    val persistWidgets: () -> Unit = {
+        onSaveWidgetLayout(
+            widgetSizePreset,
+            widgetMetrics,
+            widgetShowLoadBar,
+            widgetShowAiBrief,
+            widgetShowRecentSessions,
+            widgetShowExtraMetrics
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.bgCard,
+        contentColor = palette.textPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Customize Studio",
+                        color = palette.textPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (activeTab == 0) "Choose what appears on your Today screen"
+                        else "Changes update Home & Lock Screen widgets live",
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            // 2-Tab Pill Switcher (Today Tab | Home Widgets)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.bgPill)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(0 to "Today Tab", 1 to "Home Widgets").forEach { (idx, label) ->
+                    val selected = activeTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.bgTile else Color.Transparent)
+                            .clickable { activeTab = idx }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) palette.cyan else palette.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (activeTab == 0) {
+                // Today Tab Panel
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "TODAY SECTIONS",
+                            color = palette.textMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        StudioSwitchRow(
+                            label = "AI Verdict Strip",
+                            checked = todayShowAiBrief,
+                            onCheckedChange = {
+                                todayShowAiBrief = it
+                                persistToday()
+                            }
+                        )
+                        StudioSwitchRow(
+                            label = "Weekly Split",
+                            checked = todayShowWeeklySplit,
+                            onCheckedChange = {
+                                todayShowWeeklySplit = it
+                                persistToday()
+                            }
+                        )
+                        StudioSwitchRow(
+                            label = "Recent Sessions",
+                            checked = todayShowRecentSessions,
+                            onCheckedChange = {
+                                todayShowRecentSessions = it
+                                persistToday()
+                            }
+                        )
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Metrics (${todayMetrics.size}/${MetricCatalog.ALL.size})",
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "First 2 become Hero Gauge Cards · Keep at least 1",
+                                    color = palette.textMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    todayMetrics = MetricCatalog.DEFAULT_TODAY_METRICS
+                                    persistToday()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    tint = palette.cyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("Reset Default", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        MetricCategory.values().forEach { category ->
+                            val items = MetricCatalog.ALL.filter { it.category == category }
+                            if (items.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = category.label.uppercase(),
+                                        color = palette.textMuted,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        items.forEach { def ->
+                                            val selIndex = todayMetrics.indexOf(def.id)
+                                            val selected = selIndex >= 0
+                                            val badge = if (selIndex in 0..1) "${selIndex + 1} · " else ""
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    val next = todayMetrics.toMutableList()
+                                                    if (selected) {
+                                                        if (next.size > 1) next.remove(def.id)
+                                                    } else {
+                                                        next.add(def.id)
+                                                    }
+                                                    if (next != todayMetrics) {
+                                                        todayMetrics = next
+                                                        persistToday()
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = "$badge${def.shortLabel}",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = palette.bentoBlueBg,
+                                                    selectedLabelColor = palette.cyan
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Home Widgets Studio Panel
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "WIDGET SIZE PRESET",
+                            color = palette.textMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val presets = listOf(
+                            "auto" to "Auto (Resize)",
+                            "compact_2x1" to "Compact 2×1",
+                            "strip_4x1" to "Strip 4×1",
+                            "medium_4x2" to "Medium 4×2",
+                            "large_4x3" to "Large 4×3"
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            presets.forEach { (key, label) ->
+                                val selected = widgetSizePreset == key
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        widgetSizePreset = key
+                                        persistWidgets()
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = palette.bentoEmeraldBg,
+                                        selectedLabelColor = palette.emerald
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "MODULAR BLOCKS",
+                            color = palette.textMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        StudioSwitchRow(
+                            label = "Load Bar",
+                            checked = widgetShowLoadBar,
+                            onCheckedChange = {
+                                widgetShowLoadBar = it
+                                persistWidgets()
+                            }
+                        )
+                        StudioSwitchRow(
+                            label = "AI Verdict Brief",
+                            checked = widgetShowAiBrief,
+                            onCheckedChange = {
+                                widgetShowAiBrief = it
+                                persistWidgets()
+                            }
+                        )
+                        StudioSwitchRow(
+                            label = "Recent Run & Lift",
+                            checked = widgetShowRecentSessions,
+                            onCheckedChange = {
+                                widgetShowRecentSessions = it
+                                persistWidgets()
+                            }
+                        )
+                        StudioSwitchRow(
+                            label = "Extra Metrics Grid",
+                            checked = widgetShowExtraMetrics,
+                            onCheckedChange = {
+                                widgetShowExtraMetrics = it
+                                persistWidgets()
+                            }
+                        )
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Widget Metrics (${widgetMetrics.size}/${MetricCatalog.ALL.size})",
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "1–3 become Hero Rings · Rest fill the grid",
+                                    color = palette.textMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    widgetMetrics = MetricCatalog.DEFAULT_WIDGET_METRICS
+                                    persistWidgets()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    tint = palette.cyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("Reset Default", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        MetricCategory.values().forEach { category ->
+                            val items = MetricCatalog.ALL.filter { it.category == category }
+                            if (items.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = category.label.uppercase(),
+                                        color = palette.textMuted,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        items.forEach { def ->
+                                            val selIndex = widgetMetrics.indexOf(def.id)
+                                            val selected = selIndex >= 0
+                                            val prefix = if (selIndex in 0..2) "${selIndex + 1} · " else ""
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    val next = widgetMetrics.toMutableList()
+                                                    if (selected) {
+                                                        if (next.size > 1) next.remove(def.id)
+                                                    } else {
+                                                        next.add(def.id)
+                                                    }
+                                                    if (next != widgetMetrics) {
+                                                        widgetMetrics = next
+                                                        persistWidgets()
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = "$prefix${def.shortLabel}",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = if (selIndex in 0..2) palette.bentoEmeraldBg else palette.bentoBlueBg,
+                                                    selectedLabelColor = if (selIndex in 0..2) palette.emerald else palette.cyan
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pin Buttons
+                Button(
+                    onClick = { onPinWidget(GarminFullWidgetReceiver::class.java) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.cyan, contentColor = palette.onAccentButton)
+                ) {
+                    Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pin Full Modular Widget", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                OutlinedButton(
+                    onClick = { onPinWidget(GarminCompactWidgetReceiver::class.java) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pin Compact Strip Widget", fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalAppColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = palette.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccentButton,
+                checkedTrackColor = palette.emerald
+            )
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
 private fun SettingsBottomSheet(
     userEmail: String,
     themeMode: String,
@@ -1804,6 +2639,7 @@ private fun SettingsBottomSheet(
     onWeeklyStrengthGoalChange: (Int) -> Unit,
     onSaveAndSync: () -> Unit,
     onPinWidget: (Class<*>) -> Unit,
+    onOpenCustomizeStudio: () -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1848,6 +2684,57 @@ private fun SettingsBottomSheet(
             } else {
                 OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
                     Text("Sign Out / Switch Account", color = palette.coral)
+                }
+            }
+
+            // Prominent Customize Today & Widgets Studio entry card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenCustomizeStudio),
+                colors = CardDefaults.cardColors(containerColor = palette.bentoBlueBg),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.cyan.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = palette.cyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Customize Today & Widgets ›",
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Pick from 18 metrics, widget size & modular blocks",
+                                color = palette.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2195,6 +3082,7 @@ fun DashboardScreenPreview() {
     GarminTheme {
         DashboardScaffold(
             snapshot = DashboardSnapshot.samplePlaceholder(),
+            config = DashboardConfig(),
             coachPlan = null,
             trainingProfile = TrainingProfile(),
             selectedTrendsRange = "7d",

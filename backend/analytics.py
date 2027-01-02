@@ -306,10 +306,11 @@ def _build_deterministic_insights(
     if training_series:
         best_bucket = max(training_series, key=lambda b: b.get("run_km") or 0.0)
         if (best_bucket.get("run_km") or 0.0) > 0:
+            lbl = str(best_bucket["label"])[:14]
             insights.append(
                 {
-                    "title": f"Peak Running Output: {best_bucket['label']}",
-                    "detail": f"Logged {best_bucket['run_km']} km in {best_bucket['label']} ({kpis['total_run_km']} km total across {kpis['total_runs']} runs in the {range_name}).",
+                    "title": f"Peak Run · {best_bucket['run_km']} km ({lbl})"[:36],
+                    "detail": f"Hit {best_bucket['run_km']} km in {lbl}; {kpis['total_run_km']} km across {kpis['total_runs']} runs."[:110],
                     "tag": "positive",
                 }
             )
@@ -322,16 +323,16 @@ def _build_deterministic_insights(
             ratio = round(lifts / float(runs), 1)
             insights.append(
                 {
-                    "title": "Hybrid Split Consistency",
-                    "detail": f"Completed {runs} runs and {lifts} strength sessions ({ratio}:1 strength-to-run ratio) across {kpis.get('active_days', 0)} active days.",
+                    "title": f"Hybrid Split · {ratio}:1 Lift/Run"[:36],
+                    "detail": f"{runs} runs and {lifts} lifts logged across {kpis.get('active_days', 0)} active days."[:110],
                     "tag": "positive" if 0.5 <= ratio <= 2.5 else "info",
                 }
             )
         elif lifts > 0:
             insights.append(
                 {
-                    "title": "Strength-Heavy Block",
-                    "detail": f"{lifts} strength sessions logged with no runs recorded in the {range_name} — add Zone 2 aerobic volume to keep hybrid endurance sharp.",
+                    "title": f"Strength Heavy · {lifts} Lifts"[:36],
+                    "detail": f"{lifts} strength sessions with 0 runs—add Zone 2 volume for aerobic balance."[:110],
                     "tag": "caution",
                 }
             )
@@ -347,10 +348,16 @@ def _build_deterministic_insights(
         late_avg = sum(hrv_pts[mid:]) / (len(hrv_pts) - mid)
         delta = round(late_avg - early_avg, 1)
         if abs(delta) >= 2.0:
+            sign = "+" if delta > 0 else "-"
+            trend_word = "Recovery Rising" if delta > 0 else "Fatigue Signal"
             insights.append(
                 {
-                    "title": "HRV Recovery Trend",
-                    "detail": f"Average HRV moved {'up' if delta > 0 else 'down'} by {abs(delta)} ms ({round(early_avg, 1)} → {round(late_avg, 1)} ms) over the {range_name}, signaling {'strong adaptation' if delta > 0 else 'accumulating fatigue — prioritize sleep'}.",
+                    "title": f"HRV {sign}{abs(delta)} ms · {trend_word}"[:36],
+                    "detail": (
+                        f"HRV shifted {round(early_avg, 1)}→{round(late_avg, 1)} ms, signaling strong adaptation."
+                        if delta > 0
+                        else f"HRV dipped {round(early_avg, 1)}→{round(late_avg, 1)} ms—prioritize sleep and easy work."
+                    )[:110],
                     "tag": "positive" if delta > 0 else "caution",
                 }
             )
@@ -359,22 +366,26 @@ def _build_deterministic_insights(
         early_s = sum(stress_pts[:mid]) / mid
         late_s = sum(stress_pts[mid:]) / (len(stress_pts) - mid)
         delta_s = round(late_s - early_s, 1)
+        sign_s = "+" if delta_s > 0 else ""
         insights.append(
             {
-                "title": "Physiological Stress Pattern",
-                "detail": f"Daily stress averaged {kpis.get('avg_stress')} ({'+' if delta_s > 0 else ''}{delta_s} vs earlier in the {range_name}).",
+                "title": f"Stress {kpis.get('avg_stress')} avg ({sign_s}{delta_s})"[:36],
+                "detail": f"Daily stress shifted {sign_s}{delta_s} over the {range_name}."[:110],
                 "tag": "caution" if delta_s >= 4 else "info",
             }
         )
 
     if len(sleep_pts) >= 3:
         avg_slp = kpis.get("avg_sleep_score")
+        slp_int = int(round(avg_slp)) if avg_slp else None
         insights.append(
             {
-                "title": f"Sleep Quality Averaged {int(round(avg_slp))}/100" if avg_slp else "Sleep Quality",
-                "detail": "Sleep scores above 80 strongly support heavy strength and threshold run recovery."
-                if (avg_slp or 0) >= 80
-                else "Pushing average sleep above 80 will unlock faster overnight Body Battery recharge and higher training readiness.",
+                "title": f"Sleep {slp_int}/100 · {'Solid' if (avg_slp or 0) >= 80 else 'Room to Grow'}"[:36] if slp_int else "Sleep Quality Trend",
+                "detail": (
+                    "Avg sleep above 80 is fueling heavy lift and run recovery."
+                    if (avg_slp or 0) >= 80
+                    else "Push avg sleep past 80 to boost overnight recharge and readiness."
+                )[:110],
                 "tag": "positive" if (avg_slp or 0) >= 80 else "caution",
             }
         )
@@ -383,7 +394,7 @@ def _build_deterministic_insights(
         insights.append(
             {
                 "title": "Building Baseline Data",
-                "detail": f"Keep syncing your watch regularly to unlock deeper {range_name} recovery-to-load correlations.",
+                "detail": f"Keep syncing your watch to unlock {range_name} recovery insights."[:110],
                 "tag": "info",
             }
         )
@@ -397,9 +408,11 @@ def _try_ai_trend_insights(
     training_series: List[Dict[str, Any]],
 ) -> Tuple[Optional[List[Dict[str, str]]], Optional[str]]:
     system_prompt = (
-        "You are an elite sports data scientist generating Active Intelligence performance insights "
-        "from Garmin multi-metric trends. Return ONLY valid JSON: "
-        "{\"insights\": [{\"title\": \"short headline (max 42 chars)\", \"detail\": \"1-2 crisp sentences citing exact numbers & cross-metric correlations\", \"tag\": \"positive|caution|info\"}]} "
+        "You are a concise sports data scientist generating punchy Garmin trend insights. "
+        "Return ONLY valid JSON: "
+        "{\"insights\": [{\"title\": \"punchy headline with key metric, max 36 chars (e.g. 'HRV +6 ms · Recovery Rising')\", "
+        "\"detail\": \"1 crisp sentence, max 110 chars, citing exact numbers—no paragraphs\", "
+        "\"tag\": \"positive|caution|info\"}]} "
         "with 3 to 4 insights. No markdown."
     )
     compact_payload = {
@@ -409,8 +422,8 @@ def _try_ai_trend_insights(
         "training_series": training_series[-14:],
     }
     user_prompt = (
-        f"Analyze these Garmin {range_key} trends and produce 3-4 sharp, actionable cross-metric insights "
-        f"(correlating running volume, strength sessions, training load, HRV, sleep, Body Battery, and stress):\n"
+        f"Analyze these Garmin {range_key} trends and return 3-4 ultra-crisp insights "
+        f"(title max 36 chars, detail 1 sentence max 110 chars correlating run volume, strength, load, HRV, sleep, and stress):\n"
         f"{json.dumps(compact_payload)}"
     )
     raw, source = _call_gemini_json(system_prompt, user_prompt)
@@ -424,8 +437,8 @@ def _try_ai_trend_insights(
                 tag = "info"
             clean.append(
                 {
-                    "title": str(item["title"]).strip()[:55],
-                    "detail": str(item["detail"]).strip()[:220],
+                    "title": str(item["title"]).strip()[:40],
+                    "detail": str(item["detail"]).strip()[:120],
                     "tag": tag,
                 }
             )

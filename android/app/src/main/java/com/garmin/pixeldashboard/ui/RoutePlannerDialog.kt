@@ -16,6 +16,11 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
@@ -423,6 +429,7 @@ fun RoutePlannerContent(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mapReady by remember { mutableStateOf(false) }
+    var showMapTips by remember { mutableStateOf(false) }
 
     val loadSavedRoutes: (Boolean) -> Unit = { forceRefresh ->
         if (!isLoadingSaved) {
@@ -656,8 +663,8 @@ fun RoutePlannerContent(
                     )
                     Text(
                         text = when (activePoint) {
-                            "via" -> "Tap map or search to set Middle pass-through point"
-                            "end" -> "Tap map or search to set Stop / Finish point"
+                            "via" -> "Middle point"
+                            "end" -> "Finish point"
                             else -> startLabel
                         },
                         color = when (activePoint) {
@@ -833,6 +840,48 @@ fun RoutePlannerContent(
                         fontSize = 10.sp
                     )
                 }
+
+                // Compact '?' help toggle button near the map
+                IconButton(
+                    onClick = { showMapTips = !showMapTips },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(palette.bgCard.copy(alpha = 0.9f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Map tips",
+                        tint = if (showMapTips) palette.cyan else palette.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                // Collapsible map-pinning tips overlay
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showMapTips,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 44.dp, start = 10.dp, end = 10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bgCard.copy(alpha = 0.95f))
+                            .clickable { showMapTips = false }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Select Start, Mid, or Stop below, then tap map or search to pin.",
+                            color = palette.textPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
             }
 
             // Scrollable Controls & Results
@@ -845,65 +894,51 @@ fun RoutePlannerContent(
             ) {
                 if (plannerTab == "saved") {
                     // Header + Action Buttons (+ Add Older Run & Sync)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                showHistoryPicker = !showHistoryPicker
+                                if (showHistoryPicker && historyRuns.isEmpty() && !isLoadingHistory) {
+                                    loadOlderHistory(true)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (showHistoryPicker) palette.aiBg else palette.cyan
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (showHistoryPicker) Icons.Rounded.Close else Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "Saved Garmin runs",
-                                color = palette.textPrimary,
-                                fontSize = 13.sp,
+                                text = if (showHistoryPicker) "Close Browser" else "Add Older Run",
+                                color = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text(
-                                text = "Last 5 recent runs + any older runs you manually add — tap one to preview & send to watch",
-                                color = palette.textMuted,
-                                fontSize = 11.sp
-                            )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        OutlinedButton(
+                            onClick = { loadSavedRoutes(true) },
+                            enabled = !isLoadingSaved,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.cyan)
                         ) {
-                            Button(
-                                onClick = {
-                                    showHistoryPicker = !showHistoryPicker
-                                    if (showHistoryPicker && historyRuns.isEmpty() && !isLoadingHistory) {
-                                        loadOlderHistory(true)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (showHistoryPicker) palette.aiBg else palette.cyan
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = if (showHistoryPicker) Icons.Rounded.Close else Icons.Rounded.Add,
-                                    contentDescription = null,
-                                    tint = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = if (showHistoryPicker) "Close Older Runs" else "Add Older Run",
-                                    color = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            if (isLoadingSaved) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Sync past runs", tint = palette.cyan, modifier = Modifier.size(16.dp))
                             }
-                            OutlinedButton(
-                                onClick = { loadSavedRoutes(true) },
-                                enabled = !isLoadingSaved,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, palette.cyan)
-                            ) {
-                                if (isLoadingSaved) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.cyan)
-                                } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = "Sync past runs", tint = palette.cyan, modifier = Modifier.size(16.dp))
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Text("Sync", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sync", color = palette.cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -1219,28 +1254,40 @@ fun RoutePlannerContent(
                                     if (isSelected) {
                                         HorizontalDivider(color = palette.trackBg)
                                         if (pushedSavedCourse != null && pushedSavedCourse?.status == "ok") {
-                                            val devSuffix = if (pushedSavedCourse?.queuedToWatch == true) {
-                                                " — queued to ${pushedSavedCourse?.deviceName ?: "your watch"}! (Open ↗)"
-                                            } else {
-                                                " — saved to Garmin Courses! Sync watch (Open ↗)"
-                                            }
-                                            Row(
+                                            Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(12.dp))
-                                                    .background(palette.emerald.copy(alpha = 0.15f))
-                                                    .clickable { pushedSavedCourse?.garminUrl?.let { onOpenGarminUrl(it) } }
+                                                    .background(palette.emerald.copy(alpha = 0.14f))
                                                     .padding(11.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                verticalArrangement = Arrangement.spacedBy(7.dp)
                                             ) {
-                                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    text = "Sent to Garmin$devSuffix",
-                                                    color = palette.emerald,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(17.dp))
+                                                    Spacer(Modifier.width(7.dp))
+                                                    Text(
+                                                        text = if (pushedSavedCourse?.queuedToWatch == true) {
+                                                            "Queued · ${pushedSavedCourse?.deviceName ?: "Watch"}"
+                                                        } else {
+                                                            "Saved to Courses"
+                                                        },
+                                                        color = palette.emerald,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                pushedSavedCourse?.garminUrl?.let { url ->
+                                                    OutlinedButton(
+                                                        onClick = { onOpenGarminUrl(url) },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        border = BorderStroke(1.dp, palette.emerald)
+                                                    ) {
+                                                        Text("Open Garmin Connect App", color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Spacer(Modifier.width(5.dp))
+                                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(14.dp))
+                                                    }
+                                                }
                                             }
                                         } else {
                                             Button(
@@ -1325,7 +1372,7 @@ fun RoutePlannerContent(
                     } else {
                         Icon(Icons.Rounded.MyLocation, contentDescription = null, tint = palette.cyan, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Start From My Current Location", color = palette.cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("Start From My Location", color = palette.cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
 
@@ -1355,8 +1402,8 @@ fun RoutePlannerContent(
                             onClear = {}
                         )
                         WaypointSelectorRow(
-                            roleLabel = "Middle Point",
-                            valueText = viaLabel ?: "Optional — pass through this point",
+                            roleLabel = "Middle",
+                            valueText = viaLabel ?: "Optional pass-through",
                             dotColor = Color(0xFFA855F7),
                             isSelected = activePoint == "via",
                             canClear = viaLat != null,
@@ -1373,8 +1420,8 @@ fun RoutePlannerContent(
                             }
                         )
                         WaypointSelectorRow(
-                            roleLabel = "Stop Point",
-                            valueText = endLabel ?: if (mode == "one_way") "Optional — auto scenic finish" else "Optional — sets One-Way finish",
+                            roleLabel = "Stop",
+                            valueText = endLabel ?: if (mode == "one_way") "Auto finish" else "Optional one-way end",
                             dotColor = palette.coral,
                             isSelected = activePoint == "end",
                             canClear = endLat != null,
@@ -1580,22 +1627,25 @@ fun RoutePlannerContent(
                             }
                         }
 
-                        // Clear Box Selection for Route Priorities
-                        Text("Route priorities", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        PriorityCheckboxBox(
-                            title = "Beach & Waterfront Priority",
-                            subtitle = "Strongly prefer coastal promenades, beaches & parks",
-                            checked = preferBeach,
-                            accent = palette.cyan,
-                            onToggle = { preferBeach = !preferBeach }
-                        )
-                        PriorityCheckboxBox(
-                            title = "Least Road Crossings",
-                            subtitle = "Avoid traffic signals, intersections & busy roads",
-                            checked = avoidCrossings,
-                            accent = palette.emerald,
-                            onToggle = { avoidCrossings = !avoidCrossings }
-                        )
+                        // Compact Route Priorities
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PriorityCheckboxBox(
+                                title = "Beach & Waterfront",
+                                subtitle = "Coastal & parks",
+                                checked = preferBeach,
+                                accent = palette.cyan,
+                                modifier = Modifier.weight(1f),
+                                onToggle = { preferBeach = !preferBeach }
+                            )
+                            PriorityCheckboxBox(
+                                title = "Few Crossings",
+                                subtitle = "Avoid lights",
+                                checked = avoidCrossings,
+                                accent = palette.emerald,
+                                modifier = Modifier.weight(1f),
+                                onToggle = { avoidCrossings = !avoidCrossings }
+                            )
+                        }
 
                         Button(
                             onClick = runPlan,
@@ -1681,28 +1731,40 @@ fun RoutePlannerContent(
                             HorizontalDivider(color = palette.trackBg)
 
                             if (pushedCourse != null && pushedCourse?.status == "ok") {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(palette.emerald.copy(alpha = 0.15f))
-                                        .clickable { pushedCourse?.garminUrl?.let { onOpenGarminUrl(it) } }
+                                        .background(palette.emerald.copy(alpha = 0.14f))
                                         .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    val devSuffix = if (pushedCourse?.queuedToWatch == true) {
-                                        " — queued to ${pushedCourse?.deviceName ?: "your watch"}! (Open ↗)"
-                                    } else {
-                                        " — saved to Garmin Courses! Sync watch (Open ↗)"
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (pushedCourse?.queuedToWatch == true) {
+                                                "Queued · ${pushedCourse?.deviceName ?: "Watch"}"
+                                            } else {
+                                                "Saved to Courses"
+                                            },
+                                            color = palette.emerald,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
-                                    Text(
-                                        text = "Course uploaded$devSuffix",
-                                        color = palette.emerald,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    pushedCourse?.garminUrl?.let { url ->
+                                        OutlinedButton(
+                                            onClick = { onOpenGarminUrl(url) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, palette.emerald)
+                                        ) {
+                                            Text("Open Garmin Connect App", color = palette.emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.width(6.dp))
+                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(14.dp))
+                                        }
+                                    }
                                 }
                             } else {
                                 Button(
@@ -1782,7 +1844,7 @@ private fun WaypointSelectorRow(
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = if (isSelected) "$roleLabel (Editing — tap map or search)" else roleLabel,
+                text = if (isSelected) "$roleLabel · Active" else roleLabel,
                 color = if (isSelected) dotColor else palette.textMuted,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
@@ -1811,12 +1873,12 @@ private fun PriorityCheckboxBox(
     subtitle: String,
     checked: Boolean,
     accent: Color,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
     val palette = LocalAppColors.current
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .clickable { onToggle() },
         colors = CardDefaults.cardColors(
             containerColor = if (checked) palette.aiBg else palette.bgCard
@@ -1830,7 +1892,7 @@ private fun PriorityCheckboxBox(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(
@@ -1839,19 +1901,22 @@ private fun PriorityCheckboxBox(
                 colors = CheckboxDefaults.colors(
                     checkedColor = accent,
                     checkmarkColor = palette.onAccentButton
-                )
+                ),
+                modifier = Modifier.size(34.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = if (checked) palette.textPrimary else palette.textSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
                 Text(
                     text = subtitle,
                     color = palette.textMuted,
-                    fontSize = 11.sp
+                    fontSize = 9.sp,
+                    maxLines = 1
                 )
             }
         }
