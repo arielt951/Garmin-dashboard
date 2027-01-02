@@ -29,7 +29,8 @@ fun CircularRingGauge(
     valueText: String,
     labelText: String,
     size: Dp = 66.dp,
-    strokeWidth: Dp = 6.5.dp
+    strokeWidth: Dp = 6.5.dp,
+    showCenterText: Boolean = true
 ) {
     val palette = LocalAppColors.current
     Box(
@@ -62,21 +63,25 @@ fun CircularRingGauge(
                 )
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = valueText,
-                color = ringColor,
-                fontSize = if (valueText.length >= 4) 15.sp else 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            Text(
-                text = labelText,
-                color = palette.textMuted,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+        if (showCenterText) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = valueText,
+                    color = ringColor,
+                    fontSize = if (valueText.length >= 4) 15.sp else 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                if (labelText.isNotEmpty()) {
+                    Text(
+                        text = labelText,
+                        color = palette.textMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

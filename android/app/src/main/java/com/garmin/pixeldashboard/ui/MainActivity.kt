@@ -9,17 +9,21 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,10 +36,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FitnessCenter
-import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material.icons.rounded.Widgets
@@ -52,11 +55,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -179,7 +181,8 @@ private fun GarminDashboardApp(
     var isSyncing by remember { mutableStateOf(false) }
     var statusNote by remember { mutableStateOf<String?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Today, 1=Coach, 2=Routes, 3=Trends
+    var trendsSubTab by remember { mutableIntStateOf(0) } // 0=Recovery & Load, 1=Strength & Workouts
     var isLoadingCoach by remember { mutableStateOf(false) }
     var isRefiningCoach by remember { mutableStateOf(false) }
     var coachError by remember { mutableStateOf<String?>(null) }
@@ -189,7 +192,7 @@ private fun GarminDashboardApp(
     var pushedRun by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var pushedStrength by remember { mutableStateOf<PushWorkoutResponse?>(null) }
     var liveStrengthWorkout by remember { mutableStateOf<SuggestedStrengthWorkout?>(null) }
-    var routePlannerDistanceKm by remember { mutableStateOf<Double?>(null) }
+    var routePlannerInitialKm by remember { mutableStateOf(8.0) }
 
     var selectedTrendsRange by remember { mutableStateOf("7d") }
     var trendsByRange by remember { mutableStateOf<Map<String, TrendsReport>>(emptyMap()) }
@@ -478,14 +481,16 @@ private fun GarminDashboardApp(
 
     LaunchedEffect(selectedTab, selectedTrendsRange, stored?.config?.sessionToken, stored?.coachPlan?.generatedAt) {
         if (stored?.config?.isSignedIn() != true) return@LaunchedEffect
-        if (selectedTab == 1 && !trendsByRange.containsKey(selectedTrendsRange) && !isLoadingTrends) {
-            triggerTrendsRefresh(selectedTrendsRange, false)
-        }
-        if (selectedTab == 2 && stored?.coachPlan == null && !isLoadingCoach) {
+        if (selectedTab == 1 && stored?.coachPlan == null && !isLoadingCoach) {
             triggerCoachRefresh(false)
         }
-        if (selectedTab == 3 && strengthProgression == null && !isLoadingProgression) {
-            triggerProgressionRefresh(progressionRange, false)
+        if (selectedTab == 3) {
+            if (!trendsByRange.containsKey(selectedTrendsRange) && !isLoadingTrends) {
+                triggerTrendsRefresh(selectedTrendsRange, false)
+            }
+            if (strengthProgression == null && !isLoadingProgression) {
+                triggerProgressionRefresh(progressionRange, false)
+            }
         }
     }
 
@@ -556,9 +561,12 @@ private fun GarminDashboardApp(
         lastError = stored?.lastError,
         statusNote = statusNote,
         selectedTab = selectedTab,
+        trendsSubTab = trendsSubTab,
+        routePlannerInitialKm = routePlannerInitialKm,
         weeklyRunsGoal = weeklyRunsGoal,
         weeklyStrengthGoal = weeklyStrengthGoal,
         onSelectTab = { selectedTab = it },
+        onSelectTrendsSubTab = { trendsSubTab = it },
         onSelectTrendsRange = { r ->
             selectedTrendsRange = r
             if (!trendsByRange.containsKey(r)) triggerTrendsRefresh(r, false)
@@ -574,12 +582,15 @@ private fun GarminDashboardApp(
             showEditSetsSheet = true
         },
         onStartLiveStrength = { workout -> liveStrengthWorkout = workout },
-        onOpenRoutePlanner = { km -> routePlannerDistanceKm = km },
+        onOpenRoutePlanner = { km ->
+            routePlannerInitialKm = km
+            selectedTab = 2
+        },
         onOpenSettings = { showSettingsSheet = true },
         onManualRefresh = {
             when (selectedTab) {
-                1 -> triggerTrendsRefresh(selectedTrendsRange, true)
-                2 -> triggerCoachRefresh(true)
+                1 -> triggerCoachRefresh(true)
+                3 -> if (trendsSubTab == 1) triggerProgressionRefresh(progressionRange, true) else triggerTrendsRefresh(selectedTrendsRange, true)
                 else -> triggerManualRefresh()
             }
         },
@@ -589,6 +600,7 @@ private fun GarminDashboardApp(
         onPushWorkout = triggerPushWorkout,
         onOpenSection = { onSelectSection(it) },
         onOpenGarminUrl = openGarminUrl,
+        onOpenMapsUrl = openMapsUrl,
         onPinWidget = pinWidget
     )
 
@@ -599,15 +611,6 @@ private fun GarminDashboardApp(
                 liveStrengthWorkout = null
                 if (!msg.isNullOrBlank()) statusNote = msg
             }
-        )
-    }
-
-    routePlannerDistanceKm?.let { initKm ->
-        RoutePlannerDialog(
-            initialDistanceKm = initKm,
-            onOpenGarminUrl = openGarminUrl,
-            onOpenMapsUrl = openMapsUrl,
-            onDismiss = { routePlannerDistanceKm = null }
         )
     }
 
@@ -650,6 +653,7 @@ private fun GarminDashboardApp(
             onWeeklyRunsGoalChange = { weeklyRunsGoal = it },
             onWeeklyStrengthGoalChange = { weeklyStrengthGoal = it },
             onSaveAndSync = triggerSaveAndSync,
+            onPinWidget = pinWidget,
             onSignOut = triggerSignOut,
             onDismiss = { showSettingsSheet = false }
         )
@@ -691,9 +695,12 @@ fun DashboardScaffold(
     lastError: String?,
     statusNote: String?,
     selectedTab: Int,
+    trendsSubTab: Int,
+    routePlannerInitialKm: Double,
     weeklyRunsGoal: Int,
     weeklyStrengthGoal: Int,
     onSelectTab: (Int) -> Unit,
+    onSelectTrendsSubTab: (Int) -> Unit,
     onSelectTrendsRange: (String) -> Unit,
     onRefreshTrends: (Boolean) -> Unit,
     onSelectProgressionRange: (String) -> Unit,
@@ -709,232 +716,310 @@ fun DashboardScaffold(
     onPushWorkout: (String) -> Unit,
     onOpenSection: (String) -> Unit,
     onOpenGarminUrl: (String) -> Unit,
+    onOpenMapsUrl: (String) -> Unit,
     onPinWidget: (Class<*>) -> Unit
 ) {
     val palette = LocalAppColors.current
 
-    Scaffold(
-        containerColor = palette.bgCard,
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.bgCard)
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Garmin Live",
-                        color = palette.textPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (isLive) "${snapshot.deviceName} · Synced ${snapshot.shortSyncTime()}"
-                        else "Preview mode · Tap ⚙ to connect backend",
-                        color = palette.textSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        val km = coachPlan?.runWorkout?.estimatedDistanceKm?.takeIf { it >= 2.0 } ?: 8.0
-                        onOpenRoutePlanner(km)
-                    },
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = palette.bgCard,
+            topBar = {
+                Row(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(palette.bgTile)
+                        .fillMaxWidth()
+                        .background(palette.bgCard)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = "Running Route Planner",
-                        tint = palette.emerald,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                val activeBusy = when (selectedTab) {
-                    1 -> isLoadingTrends
-                    2 -> isLoadingCoach
-                    else -> isSyncing
-                }
-                IconButton(
-                    onClick = onManualRefresh,
-                    enabled = !activeBusy,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(palette.bgTile)
-                ) {
-                    if (activeBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.cyan
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isLive) palette.emerald else palette.amber)
+                            )
+                            Text(
+                                text = "Garmin Live",
+                                color = palette.textPrimary,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = if (isLive) "${snapshot.deviceName} · Synced ${snapshot.shortSyncTime()}"
+                            else "Preview mode · Tap Settings to connect",
+                            color = palette.textMuted,
+                            fontSize = 12.sp
                         )
-                    } else {
+                    }
+                    val activeBusy = when (selectedTab) {
+                        1 -> isLoadingCoach
+                        3 -> if (trendsSubTab == 1) isLoadingProgression else isLoadingTrends
+                        else -> isSyncing
+                    }
+                    IconButton(
+                        onClick = onManualRefresh,
+                        enabled = !activeBusy,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.bgTile)
+                    ) {
+                        if (activeBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.emerald
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Sync Live",
+                                tint = palette.emerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.bgTile)
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Sync Live",
-                            tint = palette.cyan,
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings & Widgets",
+                            tint = palette.textSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                IconButton(
-                    onClick = onOpenSettings,
+            }
+        ) { innerPadding ->
+            if (selectedTab == 2) {
+                Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(palette.bgTile)
+                        .fillMaxSize()
+                        .padding(innerPadding)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Backend & Goals Settings",
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                    RoutePlannerContent(
+                        initialDistanceKm = routePlannerInitialKm,
+                        showCloseHeader = false,
+                        bottomDockClearance = 96.dp,
+                        onOpenGarminUrl = onOpenGarminUrl,
+                        onOpenMapsUrl = onOpenMapsUrl
                     )
                 }
-            }
-        },
-        bottomBar = {
-            NavigationBar(containerColor = palette.bgTile) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { onSelectTab(0) },
-                    icon = { Icon(Icons.Rounded.Today, contentDescription = "Today") },
-                    label = { Text("Today", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { onSelectTab(1) },
-                    icon = { Icon(Icons.Rounded.QueryStats, contentDescription = "Trends") },
-                    label = { Text("Trends", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { onSelectTab(2) },
-                    icon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = "Coach") },
-                    label = { Text("Coach", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { onSelectTab(3) },
-                    icon = { Icon(Icons.Rounded.FitnessCenter, contentDescription = "Workouts") },
-                    label = { Text("Workouts", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { onSelectTab(4) },
-                    icon = { Icon(Icons.Rounded.Widgets, contentDescription = "Widgets") },
-                    label = { Text("Widgets", fontSize = 10.sp) }
-                )
-            }
-        }
-    ) { innerPadding ->
-        PullToRefreshBox(
-            isRefreshing = when (selectedTab) {
-                1 -> isLoadingTrends
-                2 -> isLoadingCoach
-                else -> isSyncing
-            },
-            onRefresh = onManualRefresh,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!isLive) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
-                        colors = CardDefaults.cardColors(containerColor = palette.aiBg),
-                        shape = RoundedCornerShape(16.dp)
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = when (selectedTab) {
+                        1 -> isLoadingCoach
+                        3 -> if (trendsSubTab == 1) isLoadingProgression else isLoadingTrends
+                        else -> isSyncing
+                    },
+                    onRefresh = onManualRefresh,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "Connect your live Garmin backend to replace demo numbers.",
-                                color = palette.textPrimary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text("Setup ›", color = palette.cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (!isLive) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().clickable { onOpenSettings() },
+                                colors = CardDefaults.cardColors(containerColor = palette.bentoBlueBg),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Connect your live Garmin backend to replace demo numbers.",
+                                        color = palette.textPrimary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text("Setup ›", color = palette.cyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
+
+                        statusNote?.let {
+                            Text(it, color = palette.emerald, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+                        if (!lastError.isNullOrBlank()) {
+                            Text("Sync issue: $lastError", color = palette.coral, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+
+                        when (selectedTab) {
+                            0 -> TodayTabContent(
+                                snapshot = snapshot,
+                                weeklyRunsGoal = weeklyRunsGoal,
+                                weeklyStrengthGoal = weeklyStrengthGoal,
+                                onOpenSection = onOpenSection,
+                                onOpenGarminUrl = onOpenGarminUrl
+                            )
+                            1 -> CoachTabContent(
+                                coachPlan = coachPlan,
+                                trainingProfile = trainingProfile,
+                                isLoadingPlan = isLoadingCoach,
+                                isRefiningPlan = isRefiningCoach,
+                                coachError = coachError,
+                                pushingType = pushingType,
+                                pushedRun = pushedRun,
+                                pushedStrength = pushedStrength,
+                                onRefreshPlan = onRefreshCoach,
+                                onRefinePlan = onRefineCoach,
+                                onEditGoal = onEditGoal,
+                                onPushWorkout = onPushWorkout,
+                                onStartLiveStrength = onStartLiveStrength,
+                                onOpenRoutePlanner = onOpenRoutePlanner,
+                                onOpenGarminUrl = onOpenGarminUrl
+                            )
+                            else -> {
+                                // Bento Pill Sub-Switcher inside Trends
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(palette.bgPill)
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(0 to "Recovery & Load", 1 to "Strength & Workouts").forEach { (idx, label) ->
+                                        val selected = trendsSubTab == idx
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (selected) palette.bgTile else Color.Transparent)
+                                                .clickable { onSelectTrendsSubTab(idx) }
+                                                .padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (selected) palette.emerald else palette.textMuted,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (trendsSubTab == 0) {
+                                    TrendsTabContent(
+                                        selectedRange = selectedTrendsRange,
+                                        report = trendsReport,
+                                        isLoading = isLoadingTrends,
+                                        error = trendsError,
+                                        onSelectRange = onSelectTrendsRange,
+                                        onRefresh = onRefreshTrends,
+                                        onOpenGarminUrl = onOpenGarminUrl
+                                    )
+                                } else {
+                                    WorkoutsTabContent(
+                                        snapshot = snapshot,
+                                        strengthProgression = strengthProgression,
+                                        progressionRange = progressionRange,
+                                        isLoadingProgression = isLoadingProgression,
+                                        onSelectProgressionRange = onSelectProgressionRange,
+                                        onRefreshProgression = onRefreshProgression,
+                                        onEditLastStrengthSets = onEditLastStrengthSets,
+                                        onOpenSection = onOpenSection,
+                                        onOpenGarminUrl = onOpenGarminUrl
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(92.dp))
                     }
                 }
+            }
+        }
 
-                statusNote?.let {
-                    Text(it, color = palette.emerald, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
-                }
-                if (!lastError.isNullOrBlank()) {
-                    Text("Sync issue: $lastError", color = palette.coral, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
-                }
+        FloatingPillBottomBar(
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+    }
+}
 
-                when (selectedTab) {
-                    0 -> TodayTabContent(
-                        snapshot = snapshot,
-                        weeklyRunsGoal = weeklyRunsGoal,
-                        weeklyStrengthGoal = weeklyStrengthGoal,
-                        onOpenSection = onOpenSection,
-                        onOpenGarminUrl = onOpenGarminUrl
+@Composable
+private fun FloatingPillBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    val items = listOf(
+        Triple(0, "Today", Icons.Rounded.Today),
+        Triple(1, "Coach", Icons.Rounded.AutoAwesome),
+        Triple(2, "Routes", Icons.Rounded.Route),
+        Triple(3, "Trends", Icons.Rounded.QueryStats)
+    )
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(999.dp),
+        color = palette.dockBg,
+        border = BorderStroke(1.dp, palette.dockBorder),
+        shadowElevation = 10.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (idx, label, icon) ->
+                val active = selectedTab == idx
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (active) palette.bentoEmeraldBg else Color.Transparent)
+                        .clickable { onSelectTab(idx) }
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (active) palette.emerald else palette.textMuted,
+                        modifier = Modifier.size(19.dp)
                     )
-                    1 -> TrendsTabContent(
-                        selectedRange = selectedTrendsRange,
-                        report = trendsReport,
-                        isLoading = isLoadingTrends,
-                        error = trendsError,
-                        onSelectRange = onSelectTrendsRange,
-                        onRefresh = onRefreshTrends,
-                        onOpenGarminUrl = onOpenGarminUrl
-                    )
-                    2 -> CoachTabContent(
-                        coachPlan = coachPlan,
-                        trainingProfile = trainingProfile,
-                        isLoadingPlan = isLoadingCoach,
-                        isRefiningPlan = isRefiningCoach,
-                        coachError = coachError,
-                        pushingType = pushingType,
-                        pushedRun = pushedRun,
-                        pushedStrength = pushedStrength,
-                        onRefreshPlan = onRefreshCoach,
-                        onRefinePlan = onRefineCoach,
-                        onEditGoal = onEditGoal,
-                        onPushWorkout = onPushWorkout,
-                        onStartLiveStrength = onStartLiveStrength,
-                        onOpenRoutePlanner = onOpenRoutePlanner,
-                        onOpenGarminUrl = onOpenGarminUrl
-                    )
-                    3 -> WorkoutsTabContent(
-                        snapshot = snapshot,
-                        strengthProgression = strengthProgression,
-                        progressionRange = progressionRange,
-                        isLoadingProgression = isLoadingProgression,
-                        onSelectProgressionRange = onSelectProgressionRange,
-                        onRefreshProgression = onRefreshProgression,
-                        onEditLastStrengthSets = onEditLastStrengthSets,
-                        onOpenSection = onOpenSection,
-                        onOpenGarminUrl = onOpenGarminUrl
-                    )
-                    else -> WidgetsTabContent(
-                        onPinWidget = onPinWidget,
-                        onOpenSettings = onOpenSettings
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = label,
+                        color = if (active) palette.emerald else palette.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
                     )
                 }
-
-                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -949,15 +1034,202 @@ private fun TodayTabContent(
     onOpenGarminUrl: (String) -> Unit
 ) {
     val palette = LocalAppColors.current
+    val rdy = snapshot.readiness.score
+    val bb = snapshot.sensors.bodyBattery
+    val rdyAccent = palette.readinessColor(rdy)
 
-    // 1. Highlighted AI Coach Card
+    // 1. Asymmetric Pixel Expressive Bento Hero Grid
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Left Tall Readiness Tile (3 cols)
+        Column(
+            modifier = Modifier
+                .weight(3f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(26.dp))
+                .background(palette.bentoEmeraldBg)
+                .clickable { onOpenSection(DeepLinks.SECTION_READINESS) }
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Readiness",
+                    color = rdyAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(rdyAccent)
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = snapshot.readiness.level.lowercase().replaceFirstChar { it.uppercase() },
+                        color = palette.onAccentButton,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = rdy?.toString() ?: "--",
+                    color = palette.textPrimary,
+                    fontSize = 40.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                CircularRingGauge(
+                    progress = ((rdy ?: 0) / 100f).coerceIn(0f, 1f),
+                    ringColor = rdyAccent,
+                    valueText = "",
+                    labelText = "",
+                    size = 56.dp,
+                    strokeWidth = 6.dp,
+                    showCenterText = false
+                )
+            }
+            Text(
+                text = snapshot.readiness.recoveryHours?.let {
+                    "${it.toInt()}h recovery · Tap for breakdown"
+                } ?: "Tap for recovery breakdown",
+                color = palette.textSecondary,
+                fontSize = 11.sp,
+                maxLines = 2
+            )
+        }
+
+        // Right Stacked Tiles (2 cols)
+        Column(
+            modifier = Modifier
+                .weight(2f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.bentoBlueBg)
+                    .clickable { onOpenSection(DeepLinks.SECTION_SENSORS) }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Body Battery",
+                    color = palette.cyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = bb?.toString() ?: "--",
+                    color = palette.textPrimary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = "RHR ${snapshot.sensors.restingHr ?: "--"} bpm",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.bentoAmberBg)
+                    .clickable { onOpenSection(DeepLinks.SECTION_LOAD) }
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Load Ratio",
+                    color = palette.amber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = snapshot.trainingStatus.loadRatio?.toString() ?: "--",
+                    color = palette.textPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = snapshot.trainingStatus.acwrStatus
+                        .lowercase()
+                        .replace("_", " ")
+                        .replaceFirstChar { it.uppercase() },
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+
+    // 2. Compact 3-Tile Tonal Biometric Strip
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val hrvDisplay = snapshot.recoveryDetails.hrvWeeklyAvg?.let { "$it ms" }
+            ?: snapshot.recoveryDetails.hrvStatus?.lowercase()?.replaceFirstChar { it.uppercase() }
+            ?: "--"
+        BentoBiometricTile(
+            label = "HRV",
+            value = hrvDisplay,
+            onClick = { onOpenSection(DeepLinks.SECTION_READINESS) },
+            modifier = Modifier.weight(1f)
+        )
+        BentoBiometricTile(
+            label = "VO2 Max",
+            value = snapshot.fitness.vo2WithTrend(),
+            onClick = { onOpenSection(DeepLinks.SECTION_VO2MAX) },
+            modifier = Modifier.weight(1f)
+        )
+        BentoBiometricTile(
+            label = "Sleep",
+            value = snapshot.recoveryDetails.sleepScore?.let { "Score $it" } ?: "--",
+            onClick = { onOpenSection(DeepLinks.SECTION_SENSORS) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    // 3. Coach Morning Brief Bento Card
     snapshot.aiSummary?.takeIf { it.summary.isNotBlank() }?.let { ai ->
         Card(
-            modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_READINESS) },
-            colors = CardDefaults.cardColors(containerColor = palette.aiBg),
-            shape = RoundedCornerShape(22.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenSection(DeepLinks.SECTION_READINESS) },
+            colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+            shape = RoundedCornerShape(24.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -967,76 +1239,100 @@ private fun TodayTabContent(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = palette.cyan,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "AI COACH",
+                        text = "Coach Morning Brief",
                         color = palette.cyan,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    StatusPill(ai.runBadgeLabel(), palette.verdictColor(ai.runStatus), palette.bgTile)
-                    StatusPill(ai.strengthBadgeLabel(), palette.verdictColor(ai.strengthStatus), palette.bgTile)
+                    StatusPill(ai.runBadgeLabel(), palette.verdictColor(ai.runStatus), palette.bgPill)
+                    StatusPill(ai.strengthBadgeLabel(), palette.verdictColor(ai.strengthStatus), palette.bgPill)
                 }
                 Text(
                     text = ai.summary,
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
+                    color = palette.textSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 20.sp
                 )
             }
         }
     }
 
-    // 2. Hero 3-Ring Row (Material You Expressive)
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val rdy = snapshot.readiness.score
-        RingMetricCard(
-            progress = ((rdy ?: 0) / 100f).coerceIn(0f, 1f),
-            ringColor = palette.readinessColor(rdy),
-            valueText = rdy?.toString() ?: "--",
-            labelText = "RDY",
-            subtitle = snapshot.readiness.recoveryHours?.let { "${it.toInt()}h recov" } ?: snapshot.readiness.level,
-            onClick = { onOpenSection(DeepLinks.SECTION_READINESS) },
-            modifier = Modifier.weight(1f)
-        )
-        val vo2 = snapshot.fitness.vo2Max
-        RingMetricCard(
-            progress = if (vo2 != null) ((vo2.toFloat() - 25f) / 45f).coerceIn(0.15f, 1f) else 0f,
-            ringColor = palette.violet,
-            valueText = vo2?.toString() ?: "--",
-            labelText = "VO2 ${snapshot.fitness.vo2TrendSymbol()}",
-            subtitle = snapshot.fitness.ltPaceDisplay?.let { "LT ${it.replace(" /km", "")}" } ?: "Fitness",
-            onClick = { onOpenSection(DeepLinks.SECTION_VO2MAX) },
-            modifier = Modifier.weight(1f)
-        )
-        val bb = snapshot.sensors.bodyBattery
-        RingMetricCard(
-            progress = ((bb ?: 0) / 100f).coerceIn(0f, 1f),
-            ringColor = palette.cyan,
-            valueText = bb?.toString() ?: "--",
-            labelText = "BB",
-            subtitle = "RHR ${snapshot.sensors.restingHr ?: "--"}",
-            onClick = { onOpenSection(DeepLinks.SECTION_SENSORS) },
-            modifier = Modifier.weight(1f)
-        )
+    // 4. Weekly Consistency Pill Card
+    val totalGoal = (weeklyRunsGoal + weeklyStrengthGoal).coerceAtLeast(1)
+    val doneSessions = (snapshot.weekly.runsCount + snapshot.weekly.strengthCount).coerceAtMost(totalGoal)
+    val pct = ((doneSessions.toFloat() / totalGoal.toFloat()) * 100f).toInt().coerceIn(0, 100)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
+        colors = CardDefaults.cardColors(containerColor = palette.bgPill),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Weekly Consistency",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Runs ${snapshot.weekly.runsCount}/$weeklyRunsGoal · Strength ${snapshot.weekly.strengthCount}/$weeklyStrengthGoal · ${snapshot.weekly.intensityMinutes}/${snapshot.weekly.intensityGoal} min",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.bentoEmeraldBg)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "$pct%",
+                        color = palette.emerald,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { snapshot.weekly.progressFraction() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = palette.emerald,
+                trackColor = palette.trackBg
+            )
+        }
     }
 
-    // 3. Training Status + Optimal Load Zone Marker Bar + 4-Week Load Focus
+    // 5. Training Status & Load Focus Bento Card
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("TRAINING STATUS ›", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("Training Status", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = snapshot.trainingStatus.status,
                         color = palette.statusColor(snapshot.trainingStatus.status),
@@ -1045,21 +1341,21 @@ private fun TodayTabContent(
                     )
                 }
                 StatusPill(
-                    text = snapshot.loadFocus.feedback.replace("_", " "),
+                    text = snapshot.loadFocus.feedback.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() },
                     color = if (snapshot.loadFocus.feedback.equals("BALANCED", true)) palette.emerald else palette.amber,
                     bg = palette.bgPill
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
-                        "Acute Load ${snapshot.trainingStatus.acuteLoad ?: "--"} (Chronic ${snapshot.trainingStatus.chronicLoad ?: "--"})",
+                        "Acute ${snapshot.trainingStatus.acuteLoad ?: "--"} · Chronic ${snapshot.trainingStatus.chronicLoad ?: "--"}",
                         color = palette.textSecondary,
                         fontSize = 11.sp
                     )
                     Text(
-                        "Opt ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"} · ACWR ${snapshot.trainingStatus.loadRatio ?: "--"}",
+                        "Optimal ${snapshot.trainingStatus.optimalMin ?: "--"}–${snapshot.trainingStatus.optimalMax ?: "--"}",
                         color = palette.acwrColor(snapshot.trainingStatus.acwrStatus),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -1080,66 +1376,14 @@ private fun TodayTabContent(
         }
     }
 
-    // 4. Weekly Split & Intensity Minutes
+    // 6. Recent Sessions Bento Card
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_LOAD) },
+        modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("THIS WEEK SPLIT", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "${snapshot.weekly.intensityMinutes} / ${snapshot.weekly.intensityGoal} intensity min",
-                    color = palette.emerald,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SplitPill("RUNS", snapshot.weekly.runsCount, weeklyRunsGoal, palette.cyan, Modifier.weight(1f))
-                SplitPill("STRENGTH", snapshot.weekly.strengthCount, weeklyStrengthGoal, palette.amber, Modifier.weight(1f))
-            }
-            LinearProgressIndicator(
-                progress = { snapshot.weekly.progressFraction() },
-                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
-                color = palette.emerald,
-                trackColor = palette.trackBg
-            )
-        }
-    }
-
-    // 5. Sensors + Sleep & Overnight HRV Quick Row
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_SENSORS) },
-        colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("SENSORS & OVERNIGHT ›", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Steps ${String.format("%,d", snapshot.sensors.steps ?: 0)}",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniStatChip("Stress", snapshot.sensors.stressAvg?.toString() ?: "--", palette.cyan, Modifier.weight(1f))
-                MiniStatChip("Sleep", snapshot.recoveryDetails.sleepScore?.toString() ?: "--", palette.violet, Modifier.weight(1f))
-                MiniStatChip("HRV", snapshot.recoveryDetails.hrvStatus?.take(4) ?: "--", palette.emerald, Modifier.weight(1f))
-                MiniStatChip("Fit Age", snapshot.fitness.fitnessAge?.toString() ?: "--", palette.coral, Modifier.weight(1f))
-            }
-        }
-    }
-
-    // 6. Compact Recent Workouts Card
-    Card(
-        colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("RECENT WORKOUTS", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Recent Sessions", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             (snapshot.lastRun ?: snapshot.latestActivity)?.let { run ->
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { onOpenSection(DeepLinks.SECTION_RUN) },
@@ -1178,6 +1422,40 @@ private fun TodayTabContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BentoBiometricTile(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalAppColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(palette.bgTile)
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = label,
+            color = palette.textMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = value,
+            color = palette.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
     }
 }
 
@@ -1438,6 +1716,7 @@ private fun SettingsBottomSheet(
     onWeeklyRunsGoalChange: (Int) -> Unit,
     onWeeklyStrengthGoalChange: (Int) -> Unit,
     onSaveAndSync: () -> Unit,
+    onPinWidget: (Class<*>) -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1544,9 +1823,49 @@ private fun SettingsBottomSheet(
                 onClick = onSaveAndSync,
                 enabled = !isSyncing,
                 modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = palette.cyan, contentColor = palette.onAccentButton)
+                colors = ButtonDefaults.buttonColors(containerColor = palette.emerald, contentColor = palette.onAccentButton)
             ) {
                 Text(if (isSyncing) "Syncing..." else "Save & Sync Now", fontWeight = FontWeight.Bold)
+            }
+
+            HorizontalDivider(color = palette.trackBg, modifier = Modifier.padding(vertical = 4.dp))
+
+            // Home & Lock Screen Widgets Card (moved here from bottom nav)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Home & Lock Screen Widgets",
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Pin live Bento-themed Garmin widgets with automatic Day/Night switching.",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Button(
+                        onClick = { onPinWidget(GarminFullWidgetReceiver::class.java) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.cyan, contentColor = palette.onAccentButton)
+                    ) {
+                        Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pin Full Dashboard Widget", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onPinWidget(GarminCompactWidgetReceiver::class.java) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pin Lock / Compact Strip", fontSize = 12.sp)
+                    }
+                }
             }
             statusNote?.let { Text(it, color = palette.emerald, fontSize = 12.sp) }
             if (!lastError.isNullOrBlank()) {
@@ -1717,9 +2036,12 @@ fun DashboardScreenPreview() {
             lastError = null,
             statusNote = null,
             selectedTab = 0,
+            trendsSubTab = 0,
+            routePlannerInitialKm = 8.0,
             weeklyRunsGoal = 2,
             weeklyStrengthGoal = 3,
             onSelectTab = {},
+            onSelectTrendsSubTab = {},
             onSelectTrendsRange = {},
             onRefreshTrends = {},
             onSelectProgressionRange = {},
@@ -1735,6 +2057,7 @@ fun DashboardScreenPreview() {
             onPushWorkout = {},
             onOpenSection = {},
             onOpenGarminUrl = {},
+            onOpenMapsUrl = {},
             onPinWidget = {}
         )
     }

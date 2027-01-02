@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -321,13 +322,37 @@ private fun buildBundledLeafletHtml(
     """.trimIndent()
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun RoutePlannerDialog(
     initialDistanceKm: Double = 8.0,
     onOpenGarminUrl: (String) -> Unit,
     onOpenMapsUrl: (String) -> Unit,
     onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        RoutePlannerContent(
+            initialDistanceKm = initialDistanceKm,
+            showCloseHeader = true,
+            bottomDockClearance = 20.dp,
+            onOpenGarminUrl = onOpenGarminUrl,
+            onOpenMapsUrl = onOpenMapsUrl,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun RoutePlannerContent(
+    initialDistanceKm: Double = 8.0,
+    showCloseHeader: Boolean = false,
+    bottomDockClearance: Dp = 96.dp,
+    onOpenGarminUrl: (String) -> Unit,
+    onOpenMapsUrl: (String) -> Unit,
+    onDismiss: () -> Unit = {}
 ) {
     val palette = LocalAppColors.current
     val isDark = isSystemInDarkTheme()
@@ -356,6 +381,9 @@ fun RoutePlannerDialog(
     var endLabel by remember { mutableStateOf<String?>(null) }
 
     var distanceKm by remember { mutableFloatStateOf(initialDistanceKm.toFloat().coerceIn(2f, 25f)) }
+    LaunchedEffect(initialDistanceKm) {
+        distanceKm = initialDistanceKm.toFloat().coerceIn(2f, 25f)
+    }
     var preferBeach by remember { mutableStateOf(true) }
     var avoidCrossings by remember { mutableStateOf(true) }
 
@@ -601,17 +629,14 @@ fun RoutePlannerDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgCard)
+            .let { if (showCloseHeader) it.statusBarsPadding() else it }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.bgCard)
-                .statusBarsPadding()
-        ) {
-            // Top bar
+        if (showCloseHeader) {
+            // Modal Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -659,66 +684,64 @@ fun RoutePlannerDialog(
                     }
                 }
             }
+        }
 
-            // Segmented Switcher: Plan New Route vs Saved Past Garmin Runs (5)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.bgTile)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "plan" to "Plan New Route",
-                    "saved" to if (savedRoutes.isNotEmpty()) "Saved Runs (${savedRoutes.size})" else "Saved Runs (5)"
-                ).forEach { (tabKey, label) ->
-                    val selected = plannerTab == tabKey
-                    Card(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { plannerTab = tabKey },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (selected) palette.aiBg else palette.bgCard
-                        ),
-                        border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) palette.cyan else palette.trackBg
-                        ),
-                        shape = RoundedCornerShape(12.dp)
+        // Bento Pill Switcher: Plan New vs Saved Runs (5)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.bgPill)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                "plan" to "Plan New",
+                "saved" to if (savedRoutes.isNotEmpty()) "Saved Runs (${savedRoutes.size})" else "Saved Runs (5)"
+            ).forEach { (tabKey, label) ->
+                val selected = plannerTab == tabKey
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (selected) palette.bgTile else Color.Transparent)
+                        .clickable { plannerTab = tabKey }
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp, horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (tabKey == "plan") Icons.Rounded.Route else Icons.Rounded.History,
-                                contentDescription = null,
-                                tint = if (selected) palette.cyan else palette.textMuted,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = label,
-                                color = if (selected) palette.cyan else palette.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
+                        Icon(
+                            imageVector = if (tabKey == "plan") Icons.Rounded.Route else Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = if (selected) palette.emerald else palette.textMuted,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            color = if (selected) palette.emerald else palette.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
+        }
 
-            // Interactive Bundled Leaflet OpenStreetMap
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(265.dp)
-                    .background(palette.bgTile)
-            ) {
+        // Interactive Bundled Leaflet OpenStreetMap (Rounded Bento Frame)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .height(245.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.bgTile)
+        ) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -810,15 +833,15 @@ fun RoutePlannerDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "SAVED GARMIN RUN ROUTES",
+                                text = "Saved Garmin runs",
                                 color = palette.textPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "Last 5 recent runs + any older runs you manually add — tap one to preview & send to watch",
                                 color = palette.textMuted,
-                                fontSize = 10.sp
+                                fontSize = 11.sp
                             )
                         }
                         Row(
@@ -841,13 +864,13 @@ fun RoutePlannerDialog(
                                 Icon(
                                     imageVector = if (showHistoryPicker) Icons.Rounded.Close else Icons.Rounded.Add,
                                     contentDescription = null,
-                                    tint = if (showHistoryPicker) palette.cyan else Color(0xFF06101B),
+                                    tint = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = if (showHistoryPicker) "Close Older Runs" else "Add Older Run",
-                                    color = if (showHistoryPicker) palette.cyan else Color(0xFF06101B),
+                                    color = if (showHistoryPicker) palette.cyan else palette.onAccentButton,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -882,9 +905,9 @@ fun RoutePlannerDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "BROWSE OLDER GARMIN RUNS",
+                                    text = "Browse older Garmin runs",
                                     color = palette.cyan,
-                                    fontSize = 10.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Row(
@@ -911,9 +934,9 @@ fun RoutePlannerDialog(
                                             .background(palette.cyan)
                                     ) {
                                         if (isLoadingHistory && historyRuns.isEmpty()) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                                         } else {
-                                            Icon(Icons.Rounded.Search, contentDescription = "Filter runs", tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.Search, contentDescription = "Filter runs", tint = palette.onAccentButton, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -1004,9 +1027,9 @@ fun RoutePlannerDialog(
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.cyan)
                                             ) {
                                                 if (isAddingThis) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                                                 } else {
-                                                    Text("+ Add", color = Color(0xFF06101B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    Text("+ Add", color = palette.onAccentButton, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
@@ -1228,13 +1251,13 @@ fun RoutePlannerDialog(
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.emerald)
                                             ) {
                                                 if (isPushingSaved) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                                                     Spacer(Modifier.width(8.dp))
-                                                    Text("Sending Route to Garmin Watch...", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                                    Text("Sending Route to Garmin Watch...", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                                                 } else {
-                                                    Icon(Icons.Rounded.Watch, contentDescription = null, tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                                    Icon(Icons.Rounded.Watch, contentDescription = null, tint = palette.onAccentButton, modifier = Modifier.size(18.dp))
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text("Send Route to Garmin Watch", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                                    Text("Send Route to Garmin Watch", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
@@ -1270,7 +1293,7 @@ fun RoutePlannerDialog(
                         }
                     }
 
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(bottomDockClearance))
                 } else {
                 // Dedicated Start From My Location Button
                 OutlinedButton(
@@ -1295,13 +1318,13 @@ fun RoutePlannerDialog(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(24.dp)
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "ROUTE POINTS (TAP A ROW TO SEARCH OR PIN ON MAP)",
-                            color = palette.textMuted,
-                            fontSize = 9.sp,
+                            text = "Route points",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                         WaypointSelectorRow(
@@ -1388,12 +1411,12 @@ fun RoutePlannerDialog(
                             .background(if (searchQuery.trim().length >= 2) palette.cyan else palette.bgTile)
                     ) {
                         if (isSearching) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                         } else {
                             Icon(
                                 Icons.Rounded.Search,
                                 contentDescription = "Search place",
-                                tint = if (searchQuery.trim().length >= 2) Color(0xFF06101B) else palette.textMuted
+                                tint = if (searchQuery.trim().length >= 2) palette.onAccentButton else palette.textMuted
                             )
                         }
                     }
@@ -1417,9 +1440,9 @@ fun RoutePlannerDialog(
                     ) {
                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "TAP A PLACE TO SET ${targetTitle.uppercase()}:",
+                                text = "Tap a place to set $targetTitle",
                                 color = palette.cyan,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
@@ -1480,15 +1503,15 @@ fun RoutePlannerDialog(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-                    shape = RoundedCornerShape(18.dp)
+                    shape = RoundedCornerShape(24.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("TARGET DISTANCE", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Target distance", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             val roundedKm = ((distanceKm * 2f).roundToInt() / 2.0)
                             Text("$roundedKm km", color = palette.cyan, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
@@ -1543,7 +1566,7 @@ fun RoutePlannerDialog(
                         }
 
                         // Clear Box Selection for Route Priorities
-                        Text("ROUTE PRIORITIES", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("Route priorities", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         PriorityCheckboxBox(
                             title = "Beach & Waterfront Priority",
                             subtitle = "Strongly prefer coastal promenades, beaches & parks",
@@ -1567,13 +1590,13 @@ fun RoutePlannerDialog(
                             colors = ButtonDefaults.buttonColors(containerColor = palette.cyan)
                         ) {
                             if (isPlanning) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Optimizing beach & crossing-free paths...", color = Color(0xFF06101B), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Optimizing beach & crossing-free paths...", color = palette.onAccentButton, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             } else {
-                                Icon(Icons.Rounded.Route, contentDescription = null, tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Route, contentDescription = null, tint = palette.onAccentButton, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Find Best Running Route", color = Color(0xFF06101B), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Find Best Running Route", color = palette.onAccentButton, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
                     }
@@ -1588,7 +1611,7 @@ fun RoutePlannerDialog(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-                        shape = RoundedCornerShape(20.dp)
+                        shape = RoundedCornerShape(24.dp)
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
@@ -1685,13 +1708,13 @@ fun RoutePlannerDialog(
                                     colors = ButtonDefaults.buttonColors(containerColor = palette.emerald)
                                 ) {
                                     if (isPushingCourse) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF06101B))
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.onAccentButton)
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Uploading GPX Course to Garmin...", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                        Text("Uploading GPX Course to Garmin...", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                                     } else {
-                                        Icon(Icons.Rounded.Watch, contentDescription = null, tint = Color(0xFF06101B), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.Watch, contentDescription = null, tint = palette.onAccentButton, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Send Route to Garmin Watch (Course)", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                                        Text("Send Route to Garmin Watch (Course)", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1709,12 +1732,11 @@ fun RoutePlannerDialog(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(bottomDockClearance))
                 }
             }
         }
     }
-}
 
 @Composable
 private fun WaypointSelectorRow(
@@ -1801,7 +1823,7 @@ private fun PriorityCheckboxBox(
                 onCheckedChange = { onToggle() },
                 colors = CheckboxDefaults.colors(
                     checkedColor = accent,
-                    checkmarkColor = Color(0xFF06101B)
+                    checkmarkColor = palette.onAccentButton
                 )
             )
             Column(modifier = Modifier.weight(1f)) {

@@ -76,41 +76,34 @@ fun TrendsTabContent(
 ) {
     val palette = LocalAppColors.current
 
-    // 1. Time Range Switcher (7D / 30D / 12M)
+    // 1. Time Range Switcher (7D / 30D / 12M) inside Bento pill track
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.bgPill)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val ranges = listOf("7d" to "7 Days", "30d" to "30 Days", "12m" to "12 Months")
+        val ranges = listOf("7d" to "7D", "30d" to "30D", "12m" to "12M")
         ranges.forEach { (key, label) ->
             val selected = selectedRange == key
-            Card(
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onSelectRange(key) },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (selected) palette.aiBg else palette.bgTile
-                ),
-                border = BorderStroke(
-                    width = if (selected) 1.5.dp else 1.dp,
-                    color = if (selected) palette.cyan else palette.trackBg
-                ),
-                shape = RoundedCornerShape(14.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) palette.bgTile else Color.Transparent)
+                    .clickable { onSelectRange(key) }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        color = if (selected) palette.cyan else palette.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = label,
+                    color = if (selected) palette.emerald else palette.textMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -119,7 +112,7 @@ fun TrendsTabContent(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-            shape = RoundedCornerShape(22.dp)
+            shape = RoundedCornerShape(24.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -150,7 +143,7 @@ fun TrendsTabContent(
                         onClick = { onRefresh(true) },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.cyan)
                     ) {
-                        Text("Load Trends", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                        Text("Load Trends", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -161,8 +154,8 @@ fun TrendsTabContent(
     // 2. Active Intelligence Insights Card
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = palette.aiBg),
-        shape = RoundedCornerShape(22.dp)
+        colors = CardDefaults.cardColors(containerColor = palette.bentoBlueBg),
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -177,9 +170,9 @@ fun TrendsTabContent(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "PERFORMANCE INSIGHTS · ${report.range.uppercase()}",
+                    text = "Performance insights · ${report.range.uppercase()}",
                     color = palette.cyan,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.weight(1f))
@@ -219,14 +212,14 @@ fun TrendsTabContent(
     val kpis = report.kpis
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TrendKpiTile(
-            label = "RUN VOLUME",
+            label = "Run volume",
             value = "${kpis.totalRunKm} km",
             sub = "${kpis.totalRuns} runs · ${kpis.bestRunPace ?: "—"}",
             accent = palette.cyan,
             modifier = Modifier.weight(1f)
         )
         TrendKpiTile(
-            label = "STRENGTH & LOAD",
+            label = "Strength & load",
             value = "${kpis.totalStrengthSessions} lifts",
             sub = "Load ${kpis.totalActivityLoad} · ${kpis.activeDays}d active",
             accent = palette.amber,
@@ -235,14 +228,14 @@ fun TrendsTabContent(
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TrendKpiTile(
-            label = "AVG HRV",
+            label = "Avg HRV",
             value = kpis.avgHrv?.let { "${it.toInt()} ms" } ?: "--",
             sub = "BB High ${kpis.avgBodyBatteryHigh?.toInt() ?: "--"}",
             accent = palette.emerald,
             modifier = Modifier.weight(1f)
         )
         TrendKpiTile(
-            label = "AVG SLEEP",
+            label = "Avg sleep",
             value = kpis.avgSleepScore?.let { "${it.toInt()}/100" } ?: "--",
             sub = "Stress ${kpis.avgStress?.toInt() ?: "--"}",
             accent = palette.violet,
@@ -332,12 +325,12 @@ private fun TrendKpiTile(
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(18.dp)
+        shape = RoundedCornerShape(22.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(label, color = palette.textMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(label, color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             Text(value, color = accent, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(sub, color = palette.textSecondary, fontSize = 10.sp, maxLines = 1)
+            Text(sub, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1)
         }
     }
 }
@@ -351,7 +344,7 @@ private fun TrainingVolumeLoadChartCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -361,9 +354,9 @@ private fun TrainingVolumeLoadChartCard(
             ) {
                 Column {
                     Text(
-                        text = "RUNNING VOLUME & LOAD (${rangeKey.uppercase()})",
-                        color = palette.textMuted,
-                        fontSize = 10.sp,
+                        text = "Running volume & load (${rangeKey.uppercase()})",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -501,14 +494,14 @@ private fun RecoveryOverlayChartCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column {
                 Text(
-                    text = "RECOVERY & BIOMETRICS OVERLAY (${rangeKey.uppercase()})",
-                    color = palette.textMuted,
-                    fontSize = 10.sp,
+                    text = "Recovery & biometrics (${rangeKey.uppercase()})",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -664,13 +657,13 @@ private fun ToleranceAndAcclimationCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "RUNNING TOLERANCE & ACCLIMATION",
-                color = palette.textMuted,
-                fontSize = 10.sp,
+                text = "Running tolerance & acclimation",
+                color = palette.textPrimary,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
 
@@ -741,7 +734,7 @@ private fun PersonalRecordsCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -753,9 +746,9 @@ private fun PersonalRecordsCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "PERSONAL RECORDS TROPHY CASE",
-                    color = palette.textMuted,
-                    fontSize = 10.sp,
+                    text = "Personal records",
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

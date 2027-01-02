@@ -61,7 +61,12 @@ data class AppColors(
     val coral: Color,
     val violet: Color,
     val aiBg: Color,
-    val onAccentButton: Color
+    val onAccentButton: Color,
+    val bentoEmeraldBg: Color,
+    val bentoBlueBg: Color,
+    val bentoAmberBg: Color,
+    val dockBg: Color,
+    val dockBorder: Color
 ) {
     fun readinessColor(score: Int?): Color = when {
         score == null -> textSecondary
@@ -103,38 +108,48 @@ data class AppColors(
 
 val DarkAppColors = AppColors(
     isDark = true,
-    bgCard = Color(0xFF0B1120),
-    bgTile = Color(0xFF141E33),
-    bgPill = Color(0xFF1E293B),
-    trackBg = Color(0xFF24324A),
-    textPrimary = Color(0xFFF8FAFC),
-    textSecondary = Color(0xFF94A3B8),
-    textMuted = Color(0xFF64748B),
-    cyan = Color(0xFF38BDF8),
+    bgCard = Color(0xFF0D0F12),
+    bgTile = Color(0xFF181C22),
+    bgPill = Color(0xFF20262F),
+    trackBg = Color(0xFF262E3A),
+    textPrimary = Color(0xFFF3F6FA),
+    textSecondary = Color(0xFFA4B0C0),
+    textMuted = Color(0xFF7C8797),
+    cyan = Color(0xFF60A5FA),
     emerald = Color(0xFF34D399),
     amber = Color(0xFFFBBF24),
     coral = Color(0xFFFB7185),
     violet = Color(0xFFA78BFA),
-    aiBg = Color(0xFF172642),
-    onAccentButton = Color(0xFF0B1120)
+    aiBg = Color(0xFF172336),
+    onAccentButton = Color(0xFF061510),
+    bentoEmeraldBg = Color(0xFF132622),
+    bentoBlueBg = Color(0xFF172336),
+    bentoAmberBg = Color(0xFF292214),
+    dockBg = Color(0xFF1C222B),
+    dockBorder = Color(0xFF2A3342)
 )
 
 val LightAppColors = AppColors(
     isDark = false,
-    bgCard = Color(0xFFF2F6FC),
+    bgCard = Color(0xFFF8FAFC),
     bgTile = Color(0xFFFFFFFF),
-    bgPill = Color(0xFFE6EEF8),
-    trackBg = Color(0xFFDCE5F2),
+    bgPill = Color(0xFFEEF2F7),
+    trackBg = Color(0xFFE2E8F0),
     textPrimary = Color(0xFF0F172A),
     textSecondary = Color(0xFF475569),
     textMuted = Color(0xFF64748B),
-    cyan = Color(0xFF0284C7),
+    cyan = Color(0xFF2563EB),
     emerald = Color(0xFF059669),
     amber = Color(0xFFD97706),
     coral = Color(0xFFE11D48),
     violet = Color(0xFF7C3AED),
-    aiBg = Color(0xFFE5F2FE),
-    onAccentButton = Color(0xFFFFFFFF)
+    aiBg = Color(0xFFEFF6FF),
+    onAccentButton = Color(0xFFFFFFFF),
+    bentoEmeraldBg = Color(0xFFECFDF5),
+    bentoBlueBg = Color(0xFFEFF6FF),
+    bentoAmberBg = Color(0xFFFFF7ED),
+    dockBg = Color(0xFFFFFFFF),
+    dockBorder = Color(0xFFE2E8F0)
 )
 
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }

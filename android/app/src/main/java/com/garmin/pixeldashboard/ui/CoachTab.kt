@@ -114,7 +114,7 @@ fun CoachTabContent(
             .fillMaxWidth()
             .clickable { onEditGoal() },
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -124,10 +124,10 @@ fun CoachTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "TRAINING GOAL & STYLE",
+                        text = "Training goal & style",
                         color = palette.textMuted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = activeProfile.phaseLabel.ifBlank { activeProfile.goalLabel },
@@ -182,8 +182,8 @@ fun CoachTabContent(
     if (coachPlan == null) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = palette.aiBg),
-            shape = RoundedCornerShape(22.dp)
+            colors = CardDefaults.cardColors(containerColor = palette.bentoBlueBg),
+            shape = RoundedCornerShape(24.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -225,7 +225,7 @@ fun CoachTabContent(
                         onClick = { onRefreshPlan(true) },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.cyan)
                     ) {
-                        Text("Generate Today's Plan", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                        Text("Generate Today's Plan", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -236,8 +236,8 @@ fun CoachTabContent(
     // 3. AI Coach Verdict Header Card
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = palette.aiBg),
-        shape = RoundedCornerShape(22.dp)
+        colors = CardDefaults.cardColors(containerColor = palette.bentoBlueBg),
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -252,9 +252,9 @@ fun CoachTabContent(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "TODAY'S COACH PLAN",
+                    text = "Today's coach plan",
                     color = palette.cyan,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.weight(1f))
@@ -325,10 +325,14 @@ fun CoachTabContent(
         }
     }
 
-    // 4. Segmented Modality Selector: Run vs Strength
+    // 4. Segmented Modality Selector: Run vs Strength (Bento pill track)
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.bgPill)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         ModalityToggleButton(
             label = "Run Session",
@@ -404,7 +408,7 @@ fun CoachTabContent(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -414,9 +418,9 @@ fun CoachTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "TWEAK THIS ${if (selectedModality == 0) "RUN" else "STRENGTH"} PLAN",
+                        text = if (selectedModality == 0) "Tweak this run plan" else "Tweak this strength plan",
                         color = palette.cyan,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -503,7 +507,7 @@ fun CoachTabContent(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = "Send correction to coach",
-                            tint = if (correctionText.isNotBlank()) Color(0xFF06101B) else palette.textMuted,
+                            tint = if (correctionText.isNotBlank()) palette.onAccentButton else palette.textMuted,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -524,21 +528,15 @@ private fun ModalityToggleButton(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalAppColors.current
-    Card(
-        modifier = modifier.clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) palette.bgTile else palette.bgCard
-        ),
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) accent else palette.trackBg
-        ),
-        shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) palette.bgTile else Color.Transparent)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -546,7 +544,7 @@ private fun ModalityToggleButton(
             Spacer(Modifier.width(6.dp))
             Text(
                 text = label,
-                color = if (selected) palette.textPrimary else palette.textSecondary,
+                color = if (selected) accent else palette.textMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -577,7 +575,7 @@ private fun SuggestedRunCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -587,9 +585,9 @@ private fun SuggestedRunCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = workout.phaseLabel.ifBlank { "RUNNING SESSION" }.uppercase(),
+                        text = workout.phaseLabel.ifBlank { "Running session" },
                         color = palette.cyan,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
@@ -1041,25 +1039,25 @@ private fun PushToGarminAction(
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
-                    color = Color(0xFF06101B)
+                    color = palette.onAccentButton
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Sending to Garmin Connect...",
-                    color = Color(0xFF06101B),
+                    color = palette.onAccentButton,
                     fontWeight = FontWeight.Bold
                 )
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Watch,
                     contentDescription = null,
-                    tint = Color(0xFF06101B),
+                    tint = palette.onAccentButton,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = buttonText,
-                    color = Color(0xFF06101B),
+                    color = palette.onAccentButton,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1156,7 +1154,7 @@ fun TrainingGoalSheet(
 
             // 1. Running Goal Distance
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("RUNNING GOAL", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Running goal", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1184,7 +1182,7 @@ fun TrainingGoalSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("WEEKS TO RACE", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("Weeks to race", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = "$goalWeeks weeks ($estDate)",
                             color = palette.textPrimary,
@@ -1215,7 +1213,7 @@ fun TrainingGoalSheet(
 
             // 3. Strength Training Style
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("STRENGTH PROGRAM FORMAT", color = palette.textMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text("Strength program format", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 StyleOptionCard(
                     title = "Functional Strength (A–E Blocks)",
                     description = "A. Primer → B. Primary Strength (4×5) → C. Superset → D. Accessories → E. Optional Finisher",
@@ -1277,12 +1275,12 @@ fun TrainingGoalSheet(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Color(0xFF06101B)
+                        color = palette.onAccentButton
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Saving & Generating Plan...", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                    Text("Saving & Generating Plan...", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                 } else {
-                    Text("Save Goal & Regenerate Plan", color = Color(0xFF06101B), fontWeight = FontWeight.Bold)
+                    Text("Save Goal & Regenerate Plan", color = palette.onAccentButton, fontWeight = FontWeight.Bold)
                 }
             }
         }

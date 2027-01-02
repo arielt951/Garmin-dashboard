@@ -75,7 +75,7 @@ fun StrengthProgressionCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = palette.bgTile),
-        shape = RoundedCornerShape(22.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -92,9 +92,9 @@ fun StrengthProgressionCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "STRENGTH PROGRESSION",
-                        color = palette.textMuted,
-                        fontSize = 10.sp,
+                        text = "Strength progression",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
