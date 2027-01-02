@@ -47,6 +47,47 @@ STYLE_LABELS = {
     "hybrid_athlete": "Hybrid Athlete Strength",
 }
 
+EXTRA_SPORT_LABELS = {
+    "bike": "Cycling",
+    "hike": "Hiking",
+    "swim": "Swimming",
+    "kitesurfing": "Kitesurfing",
+}
+
+
+def classify_extra_sport(type_key: str, activity_name: str = "") -> Optional[str]:
+    """Classify a Garmin activity into one of our optional extra sports."""
+    tk = (type_key or "").lower()
+    nm = (activity_name or "").lower()
+    if "kite" in tk or "kite" in nm:
+        return "kitesurfing"
+    if "swim" in tk:
+        return "swim"
+    if "hik" in tk or "mountaineering" in tk:
+        return "hike"
+    if any(k in tk for k in ("cycling", "biking", "bike", "virtual_ride", "gravel", "mountain_biking")):
+        return "bike"
+    return None
+
+
+def normalize_enabled_sports(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for item in raw:
+        key = str(item or "").strip().lower()
+        if key == "cycling":
+            key = "bike"
+        elif key == "hiking":
+            key = "hike"
+        elif key == "swimming":
+            key = "swim"
+        elif key == "kiteboarding":
+            key = "kitesurfing"
+        if key in EXTRA_SPORT_LABELS and key not in out:
+            out.append(key)
+    return out
+
 
 def default_training_profile(today: Optional[date] = None) -> Dict[str, Any]:
     today = today or date.today()
@@ -67,6 +108,7 @@ def default_training_profile(today: Optional[date] = None) -> Dict[str, Any]:
             "strength_style": strength_style,
             "weekly_runs_goal": int(os.getenv("DEFAULT_WEEKLY_RUNS_GOAL", "2")),
             "weekly_strength_goal": int(os.getenv("DEFAULT_WEEKLY_STRENGTH_GOAL", "3")),
+            "enabled_sports": [],
             "notes": "",
         },
         today=today,
@@ -154,6 +196,7 @@ def normalize_training_profile(
         "strength_style_label": STYLE_LABELS[strength_style],
         "weekly_runs_goal": _clamp_int(data.get("weekly_runs_goal"), 2, 1, 7),
         "weekly_strength_goal": _clamp_int(data.get("weekly_strength_goal"), 3, 1, 7),
+        "enabled_sports": normalize_enabled_sports(data.get("enabled_sports")),
         "notes": str(data.get("notes") or "").strip()[:300],
     }
 
@@ -203,16 +246,21 @@ def collect_recent_history(
     client: Optional[Garmin],
     dashboard: Dict[str, Any],
     today: date,
+    enabled_sports: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Build a compact 10-day history of runs and strength sessions (with exercises)."""
-    cutoff = today - timedelta(days=10)
+    """Build a 10-day run/strength history AND a strict 30-day history for enabled extra sports."""
+    cutoff_10d = today - timedelta(days=10)
+    cutoff_30d = today - timedelta(days=30)
+    enabled_list = normalize_enabled_sports(enabled_sports)
+
     runs: List[Dict[str, Any]] = []
     strengths: List[Dict[str, Any]] = []
+    recent_extra_30d: Dict[str, List[Dict[str, Any]]] = {s: [] for s in EXTRA_SPORT_LABELS}
 
     activities: List[Dict[str, Any]] = []
     if client is not None:
         try:
-            activities = client.get_activities(0, 20) or []
+            activities = client.get_activities(0, 60) or []
         except Exception as exc:
             logger.warning("Coach history get_activities failed: %s", exc)
 
@@ -223,19 +271,40 @@ def collect_recent_history(
             act_date = date.fromisoformat(start_str[:10])
         except ValueError:
             continue
-        if act_date < cutoff:
+        if act_date < cutoff_30d:
             continue
 
         type_key = ((act.get("activityType") or {}).get("typeKey") or "").lower()
+        act_name = str(act.get("activityName") or "")
         dur_min = int(round((act.get("duration") or 0.0) / 60.0))
         dist_km = round((act.get("distance") or 0.0) / 1000.0, 2)
+
+        # Extra sports tracked across full 30-day window
+        extra_key = classify_extra_sport(type_key, act_name)
+        if extra_key is not None:
+            recent_extra_30d[extra_key].append(
+                {
+                    "date": act_date.isoformat(),
+                    "name": act_name or EXTRA_SPORT_LABELS[extra_key],
+                    "distance_km": dist_km,
+                    "duration_min": dur_min,
+                    "avg_hr": int(round(act["averageHR"])) if act.get("averageHR") else None,
+                    "elevation_gain_m": int(round(act["elevationGain"])) if act.get("elevationGain") else None,
+                    "load": int(round(act["activityTrainingLoad"]))
+                    if act.get("activityTrainingLoad") is not None
+                    else None,
+                }
+            )
+
+        if act_date < cutoff_10d:
+            continue
 
         if "running" in type_key or type_key == "treadmill_running":
             pace_s = (act.get("duration") / dist_km) if dist_km > 0.2 and act.get("duration") else None
             runs.append(
                 {
                     "date": act_date.isoformat(),
-                    "name": act.get("activityName") or "Run",
+                    "name": act_name or "Run",
                     "distance_km": dist_km,
                     "duration_min": dur_min,
                     "pace": _fmt_pace(pace_s) if pace_s else None,
@@ -271,13 +340,43 @@ def collect_recent_history(
             strengths.append(
                 {
                     "date": act_date.isoformat(),
-                    "name": act.get("activityName") or "Strength",
+                    "name": act_name or "Strength",
                     "duration_min": dur_min,
                     "avg_hr": int(round(act["averageHR"])) if act.get("averageHR") else None,
                     "exercises": ex_names[:8],
                     "focus": _classify_strength_focus(ex_names),
                 }
             )
+
+    # Also check dashboard's cached recent_extra_activities if activity list fetch failed
+    if not activities:
+        for item in dashboard.get("recent_extra_activities") or []:
+            if not isinstance(item, dict):
+                continue
+            sp = str(item.get("sport") or "").lower()
+            sdate_str = str(item.get("start_time") or "")[:10]
+            if sp not in EXTRA_SPORT_LABELS:
+                continue
+            try:
+                d_obj = date.fromisoformat(sdate_str)
+            except ValueError:
+                continue
+            if d_obj >= cutoff_30d:
+                recent_extra_30d[sp].append(
+                    {
+                        "date": d_obj.isoformat(),
+                        "name": item.get("name") or EXTRA_SPORT_LABELS[sp],
+                        "distance_km": round(float(item.get("distance_meters") or 0.0) / 1000.0, 2),
+                        "duration_min": int(round(float(item.get("duration_seconds") or 0.0) / 60.0)),
+                        "avg_hr": item.get("avg_hr_bpm"),
+                        "elevation_gain_m": item.get("elevation_gain_m"),
+                        "load": None,
+                    }
+                )
+
+    # Sort each extra sport list newest-first
+    for sp in recent_extra_30d:
+        recent_extra_30d[sp].sort(key=lambda x: x.get("date") or "", reverse=True)
 
     # Fallback to dashboard's last_run / last_strength if activity list was empty
     if not runs and dashboard.get("last_run"):
@@ -308,10 +407,25 @@ def collect_recent_history(
             }
         )
 
+    active_extra_sports_30d = [s for s in enabled_list if recent_extra_30d.get(s)]
+    enabled_sports_status = [
+        {
+            "sport": s,
+            "label": EXTRA_SPORT_LABELS[s],
+            "sessions_30d": len(recent_extra_30d.get(s, [])),
+            "last_date": recent_extra_30d[s][0]["date"] if recent_extra_30d.get(s) else None,
+            "active_for_ai": bool(recent_extra_30d.get(s)),
+        }
+        for s in enabled_list
+    ]
+
     return {
         "recent_runs": runs[:6],
         "recent_strengths": strengths[:5],
         "last_strength_focus": strengths[0]["focus"] if strengths else "unknown",
+        "recent_extra_sports_30d": {s: recent_extra_30d[s][:5] for s in active_extra_sports_30d},
+        "active_extra_sports_30d": active_extra_sports_30d,
+        "enabled_sports_status": enabled_sports_status,
     }
 
 
@@ -541,6 +655,80 @@ def _compute_next_run_window(
         day_prefix = target_date.strftime("%a %b %d")
 
     return f"{day_prefix} · {slot}", target_date.isoformat()
+
+
+def _build_fallback_extra_sport_workout(
+    sport: str,
+    dashboard: Dict[str, Any],
+    history: Dict[str, Any],
+    profile: Dict[str, Any],
+) -> Dict[str, Any]:
+    rdy = (dashboard.get("readiness") or {}).get("score")
+    recov_h = (dashboard.get("readiness") or {}).get("recovery_hours")
+    easy_day = (rdy is not None and rdy < 55) or (recov_h is not None and recov_h >= 20)
+    sessions = (history.get("recent_extra_sports_30d") or {}).get(sport) or []
+    recent_count = len(sessions)
+
+    if sport == "bike":
+        return {
+            "sport": "bike",
+            "sport_label": EXTRA_SPORT_LABELS["bike"],
+            "title": "Low-Impact Zone 2 Spin" if easy_day else "Aerobic Endurance Ride",
+            "duration_minutes": 45 if easy_day else 60,
+            "intensity": "Zone 1–2 (easy)" if easy_day else "Zone 2–3 (steady)",
+            "rationale": f"You logged {recent_count} ride(s) in the last 30 days. Cycling adds aerobic volume with minimal eccentric leg impact for your {profile['goal_label']}.",
+            "coach_tip": "Keep cadence smooth at 85–95 rpm to flush legs without fatiguing quads.",
+            "segments": [
+                "10 min easy spin warm-up (Zone 1)",
+                "30–40 min steady aerobic cruise (Zone 2)" if easy_day else "40 min aerobic endurance + 3×3 min tempo efforts",
+                "5–10 min light high-cadence cool-down",
+            ],
+        }
+    if sport == "swim":
+        return {
+            "sport": "swim",
+            "sport_label": EXTRA_SPORT_LABELS["swim"],
+            "title": "Recovery Pull & Technique Swim" if easy_day else "Aerobic Swim Conditioning",
+            "duration_minutes": 30 if easy_day else 40,
+            "intensity": "RPE 5–6 (easy)" if easy_day else "RPE 6–7 (steady)",
+            "rationale": f"You logged {recent_count} swim(s) in the last 30 days. Swimming builds upper-body & lung capacity while unloading running joints completely.",
+            "coach_tip": "Focus on relaxed exhale underwater and long glide per stroke.",
+            "segments": [
+                "200m easy choice warm-up + 4×50m drill/swim",
+                "4×100m easy steady freestyle (20s rest)" if easy_day else "6×100m moderate aerobic freestyle (15–20s rest)",
+                "200m easy backstroke/pull cool-down",
+            ],
+        }
+    if sport == "hike":
+        return {
+            "sport": "hike",
+            "sport_label": EXTRA_SPORT_LABELS["hike"],
+            "title": "Easy Active Recovery Hike" if easy_day else "Endurance Trail Hike",
+            "duration_minutes": 60 if easy_day else 90,
+            "intensity": "Zone 1–2 (conversational)",
+            "rationale": f"You logged {recent_count} hike(s) in the last 30 days. Time-on-feet hiking builds mitochondrial endurance and ankle/glute durability.",
+            "coach_tip": "Keep uphill pace steady — shorten stride rather than spiking heart rate.",
+            "segments": [
+                "15 min relaxed flat trail warm-up",
+                "35–60 min steady Zone 2 climb & rolling terrain",
+                "10–15 min controlled easy descent cool-down",
+            ],
+        }
+    # kitesurfing
+    return {
+        "sport": "kitesurfing",
+        "sport_label": EXTRA_SPORT_LABELS["kitesurfing"],
+        "title": "Controlled Cruising Session" if easy_day else "Freeride Conditioning Session",
+        "duration_minutes": 60 if easy_day else 75,
+        "intensity": "Moderate (core & isometric load)" if easy_day else "Active moderate–high",
+        "rationale": f"You logged {recent_count} kitesurfing session(s) in the last 30 days. It trains isometric core stability and balance — count it toward aerobic/core load.",
+        "coach_tip": "Stay hydrated and take short beach resets if forearms or lower back tighten up.",
+        "segments": [
+            "10 min dynamic shoulder, hip & core warm-up on beach",
+            "40–55 min smooth upwind/downwind tacks (limit big jumps if legs feel heavy)" if easy_day else "55 min freeride session with progressive upwind runs",
+            "10 min hip-flexor, lat & forearm mobility cool-down",
+        ],
+    }
 
 
 def _build_fallback_plan(
@@ -976,6 +1164,24 @@ def _build_fallback_plan(
             "blocks": blocks,
         }
 
+    active_extras = history.get("active_extra_sports_30d") or []
+    extra_sport_workout: Optional[Dict[str, Any]] = None
+    if active_extras:
+        # Prefer low-impact swim/bike on high-recovery days, else most recently logged active sport
+        chosen_extra = None
+        if run_verdict == "rest" or (recov_h is not None and recov_h >= 20):
+            for pref in ("swim", "bike", "hike", "kitesurfing"):
+                if pref in active_extras:
+                    chosen_extra = pref
+                    break
+        if not chosen_extra:
+            extra_map = history.get("recent_extra_sports_30d") or {}
+            chosen_extra = max(
+                active_extras,
+                key=lambda s: (extra_map.get(s) or [{}])[0].get("date") or "",
+            )
+        extra_sport_workout = _build_fallback_extra_sport_workout(chosen_extra, dashboard, history, profile)
+
     overview = (
         f"Recommended today: {recommended_today.upper()} — tailored for {phase_label} "
         f"with readiness {rdy or '--'} and {int(round(recov_h or 0))}h recovery remaining."
@@ -985,14 +1191,24 @@ def _build_fallback_plan(
         "coach_overview": overview,
         "run_workout": run_workout,
         "strength_workout": strength_workout,
+        "extra_sport_workout": extra_sport_workout,
     }
 
 
-def _sanitize_plan(raw: Dict[str, Any], fallback: Dict[str, Any], profile: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure AI output matches every field expected by the Android client & Garmin uploader."""
+def _sanitize_plan(
+    raw: Dict[str, Any],
+    fallback: Dict[str, Any],
+    profile: Dict[str, Any],
+    active_extra_sports: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Ensure AI output matches every field expected by the Android client & enforce strict 30-day extra-sport gate."""
+    allowed_extras = [s for s in (active_extra_sports or []) if s in EXTRA_SPORT_LABELS]
+    allowed_recs = ("run", "strength", "rest", *allowed_extras)
     rec = str(raw.get("recommended_today") or fallback["recommended_today"]).lower()
-    if rec not in ("run", "strength", "rest"):
+    if rec not in allowed_recs:
         rec = fallback["recommended_today"]
+        if rec not in allowed_recs:
+            rec = "run"
 
     overview = str(raw.get("coach_overview") or fallback["coach_overview"]).strip()
 
@@ -1106,11 +1322,35 @@ def _sanitize_plan(raw: Dict[str, Any], fallback: Dict[str, Any], profile: Dict[
                 "blocks": blocks,
             }
 
+    # Hard server-side 30-day gate for optional extra sports
+    extra_sport_workout: Optional[Dict[str, Any]] = None
+    if allowed_extras:
+        ew = raw.get("extra_sport_workout")
+        fb_ew = fallback.get("extra_sport_workout")
+        if isinstance(ew, dict) and str(ew.get("sport") or "").lower() in allowed_extras:
+            sp_key = str(ew["sport"]).lower()
+            segs = [str(x).strip()[:140] for x in (ew.get("segments") or []) if str(x).strip()][:6]
+            if not segs and isinstance(fb_ew, dict):
+                segs = list(fb_ew.get("segments") or [])
+            extra_sport_workout = {
+                "sport": sp_key,
+                "sport_label": EXTRA_SPORT_LABELS[sp_key],
+                "title": str(ew.get("title") or (fb_ew or {}).get("title") or EXTRA_SPORT_LABELS[sp_key])[:80],
+                "duration_minutes": max(15, min(300, int(ew.get("duration_minutes") or (fb_ew or {}).get("duration_minutes") or 45))),
+                "intensity": str(ew.get("intensity") or (fb_ew or {}).get("intensity") or "Zone 2")[:48],
+                "rationale": str(ew.get("rationale") or (fb_ew or {}).get("rationale") or "")[:260],
+                "coach_tip": str(ew.get("coach_tip") or (fb_ew or {}).get("coach_tip") or "")[:180],
+                "segments": segs,
+            }
+        elif isinstance(fb_ew, dict) and str(fb_ew.get("sport") or "").lower() in allowed_extras:
+            extra_sport_workout = fb_ew
+
     return {
         "recommended_today": rec,
         "coach_overview": overview[:260],
         "run_workout": run_workout,
         "strength_workout": strength_workout,
+        "extra_sport_workout": extra_sport_workout,
     }
 
 
@@ -1122,7 +1362,8 @@ def generate_coach_plan(
 ) -> Dict[str, Any]:
     today = now_dt.date()
     profile = normalize_training_profile(profile_raw, today=today)
-    history = collect_recent_history(client, dashboard, today)
+    history = collect_recent_history(client, dashboard, today, enabled_sports=profile.get("enabled_sports"))
+    active_extras = history.get("active_extra_sports_30d") or []
     fallback = _build_fallback_plan(dashboard, profile, history, now_dt)
     suggested_nrt = fallback["run_workout"]["next_run_time"]
     suggested_nrd = fallback["run_workout"]["next_run_date"]
@@ -1171,10 +1412,28 @@ def generate_coach_plan(
         "recovery_details": dashboard.get("recovery_details"),
         "weekly": dashboard.get("weekly"),
         "recent_history": history,
+        "active_extra_sports_30d": active_extras,
+        "recent_extra_sports_30d": history.get("recent_extra_sports_30d") or {},
     }
 
+    extra_schema = (
+        {
+            "sport": "|".join(active_extras),
+            "sport_label": "Cycling | Hiking | Swimming | Kitesurfing",
+            "title": "short extra sport session title",
+            "duration_minutes": 45,
+            "intensity": "e.g. Zone 2 (easy)",
+            "rationale": "1-2 sentences tying to recent 30d sessions & recovery.",
+            "coach_tip": "1 crisp execution cue.",
+            "segments": ["Warm-up step", "Main set step", "Cool-down step"],
+        }
+        if active_extras
+        else None
+    )
+
+    rec_choices = " | ".join(["run", "strength", "rest", *active_extras])
     schema_hint = {
-        "recommended_today": "run | strength | rest",
+        "recommended_today": rec_choices,
         "coach_overview": "2 crisp sentences explaining what to do today based on stats, last week's sessions, and race goal.",
         "run_workout": {
             "title": "short workout name",
@@ -1228,7 +1487,17 @@ def generate_coach_plan(
                 }
             ],
         },
+        "extra_sport_workout": extra_schema,
     }
+
+    extra_rule = (
+        f"5. Extra sport rule (STRICT 30-DAY GATE): Only recommend an extra sport (bike, hike, swim, kitesurfing) if it appears in active_extra_sports_30d ({active_extras}). "
+        + (
+            f"Since active_extra_sports_30d is non-empty, include an 'extra_sport_workout' choosing one sport from {active_extras}.\n"
+            if active_extras
+            else "Since active_extra_sports_30d is EMPTY, set 'extra_sport_workout' to null and NEVER recommend bike, hike, swim, or kitesurfing.\n"
+        )
+    )
 
     user_prompt = (
         f"Generate BOTH today's best Running workout and today's best Strength workout for this athlete.\n"
@@ -1241,13 +1510,14 @@ def generate_coach_plan(
         f"and reduce volume/RPE or favor Upper Body if recovery_hours >= 24 or they ran hard recently.\n"
         f"3. Every run step must specify either duration_minutes OR distance_meters (never both null), and if it is a repeated interval set repeats > 1 with rest_seconds.\n"
         f"4. Every strength exercise must specify sets AND either reps OR duration_seconds (for planks/carries), plus standard exercise names for Garmin watch sync.\n"
-        f"5. Return ONLY JSON matching this structure:\n{json.dumps(schema_hint)}\n\n"
+        f"{extra_rule}"
+        f"6. Return ONLY JSON matching this structure:\n{json.dumps(schema_hint)}\n\n"
         f"Athlete Data:\n{json.dumps(context_brief)}"
     )
 
     ai_raw, source = _call_gemini_json(system_prompt, user_prompt)
     if ai_raw:
-        plan_core = _sanitize_plan(ai_raw, fallback, profile)
+        plan_core = _sanitize_plan(ai_raw, fallback, profile, active_extra_sports=active_extras)
     else:
         plan_core = fallback
         source = "coach_engine"
@@ -1257,9 +1527,11 @@ def generate_coach_plan(
         "date": today.isoformat(),
         "source": source,
         "training_profile": profile,
+        "enabled_sports_status": history.get("enabled_sports_status") or [],
         "recent_sessions_count": {
             "runs_10d": len(history["recent_runs"]),
             "strength_10d": len(history["recent_strengths"]),
+            "extra_30d": sum(len(v) for v in (history.get("recent_extra_sports_30d") or {}).values()),
         },
         **plan_core,
     }
@@ -1365,8 +1637,19 @@ def refine_coach_plan(
     profile = normalize_training_profile(profile_raw or current_plan.get("training_profile"), today=today)
     clean_feedback = feedback.strip()[:400]
     clean_target = target.strip().lower() if target else "both"
-    if clean_target not in ("run", "strength", "both"):
+    if clean_target not in ("run", "strength", "extra", "both"):
         clean_target = "both"
+
+    existing_status = current_plan.get("enabled_sports_status") or []
+    active_extras = [
+        str(item.get("sport")).lower()
+        for item in existing_status
+        if isinstance(item, dict) and item.get("active_for_ai") and item.get("sport") in EXTRA_SPORT_LABELS
+    ]
+    if not active_extras and isinstance(current_plan.get("extra_sport_workout"), dict):
+        ew_sp = str(current_plan["extra_sport_workout"].get("sport") or "").lower()
+        if ew_sp in EXTRA_SPORT_LABELS and ew_sp in (profile.get("enabled_sports") or []):
+            active_extras = [ew_sp]
 
     fallback_refined = _apply_fallback_refinement(current_plan, clean_feedback, clean_target, now_dt)
 
@@ -1378,29 +1661,40 @@ def refine_coach_plan(
         "Return ONLY valid JSON matching the exact schema of the current plan — no markdown."
     )
 
+    plan_payload: Dict[str, Any] = {
+        "recommended_today": current_plan.get("recommended_today"),
+        "coach_overview": current_plan.get("coach_overview"),
+        "run_workout": current_plan.get("run_workout"),
+        "strength_workout": current_plan.get("strength_workout"),
+    }
+    if active_extras:
+        plan_payload["extra_sport_workout"] = current_plan.get("extra_sport_workout")
+
     user_prompt = (
         f"Current local time: {now_dt.strftime('%A %Y-%m-%d %H:%M')}\n"
         f"Focused tab / workout being viewed: {clean_target}\n"
         f"Athlete correction prompt: \"{clean_feedback}\"\n\n"
         f"Rules:\n"
         f"1. Modify the plan to directly satisfy the athlete's correction while keeping the rest of the plan coherent.\n"
-        f"2. If focused tab is '{clean_target}' and the correction doesn't mention the other modality, keep the other workout unchanged.\n"
+        f"2. If focused tab is '{clean_target}' and the correction doesn't mention the other modality, keep the other workouts unchanged.\n"
         f"3. Respect the strength format ({profile['strength_style_label']}) and race goal ({profile['phase_label']}).\n"
         f"4. Keep next_run_time (human readable) and next_run_date ('YYYY-MM-DD') accurate if timing changed.\n"
-        f"5. Update coach_overview briefly to acknowledge the tweak.\n\n"
-        f"Current Plan JSON:\n{json.dumps({'recommended_today': current_plan.get('recommended_today'), 'coach_overview': current_plan.get('coach_overview'), 'run_workout': current_plan.get('run_workout'), 'strength_workout': current_plan.get('strength_workout')})}\n\n"
+        f"5. Extra sport 30-day rule: active_extra_sports_30d={active_extras}. Never recommend an extra sport outside that list.\n"
+        f"6. Update coach_overview briefly to acknowledge the tweak.\n\n"
+        f"Current Plan JSON:\n{json.dumps(plan_payload)}\n\n"
         f"Key Live Stats:\n{json.dumps({'readiness': dashboard.get('readiness'), 'training_status': dashboard.get('training_status'), 'lt_pace': (dashboard.get('fitness') or {}).get('lt_pace_display')})}"
     )
 
     ai_raw, source = _call_gemini_json(system_prompt, user_prompt)
     if ai_raw:
-        plan_core = _sanitize_plan(ai_raw, fallback_refined, profile)
+        plan_core = _sanitize_plan(ai_raw, fallback_refined, profile, active_extra_sports=active_extras)
     else:
         plan_core = {
             "recommended_today": fallback_refined.get("recommended_today", "run"),
             "coach_overview": fallback_refined.get("coach_overview", ""),
             "run_workout": fallback_refined.get("run_workout"),
             "strength_workout": fallback_refined.get("strength_workout"),
+            "extra_sport_workout": fallback_refined.get("extra_sport_workout") if active_extras else None,
         }
         source = "coach_engine"
 
@@ -1409,6 +1703,7 @@ def refine_coach_plan(
         "date": today.isoformat(),
         "source": source,
         "training_profile": profile,
+        "enabled_sports_status": existing_status,
         "last_refinement": clean_feedback,
         "recent_sessions_count": current_plan.get("recent_sessions_count") or {},
         **plan_core,

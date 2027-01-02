@@ -21,6 +21,7 @@ data class DashboardSnapshot(
     @SerialName("latest_activity") val latestActivity: LatestActivityData? = null,
     @SerialName("last_run") val lastRun: LatestActivityData? = null,
     @SerialName("last_strength") val lastStrength: LastStrengthData? = null,
+    @SerialName("recent_extra_activities") val recentExtraActivities: List<ExtraSportActivityItem> = emptyList(),
     @SerialName("ai_summary") val aiSummary: AiSummaryData? = null,
     @SerialName("from_cache") val fromCache: Boolean = false,
     val stale: Boolean = false,
@@ -525,6 +526,37 @@ data class LastStrengthData(
 // ---------------------------------------------------------------------------
 
 @Serializable
+data class ExtraSportActivityItem(
+    val id: Long? = null,
+    val sport: String = "",
+    @SerialName("sport_label") val sportLabel: String = "",
+    val name: String = "",
+    @SerialName("start_time") val startTime: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Int = 0,
+    @SerialName("distance_meters") val distanceMeters: Double = 0.0,
+    @SerialName("avg_hr_bpm") val avgHrBpm: Int? = null,
+    val calories: Int? = null,
+    @SerialName("elevation_gain_m") val elevationGainM: Int? = null,
+    @SerialName("garmin_url") val garminUrl: String? = null
+) {
+    fun resolvedGarminUrl(): String? =
+        garminUrl ?: id?.let { "https://connect.garmin.com/modern/activity/$it" }
+
+    fun shortDate(): String = startTime?.take(10)?.drop(5) ?: ""
+
+    fun summaryLine(): String {
+        val mins = (durationSeconds + 30) / 60
+        val parts = mutableListOf<String>()
+        if (distanceMeters >= 200.0) {
+            parts.add(String.format("%.1f km", distanceMeters / 1000.0))
+        }
+        if (mins > 0) parts.add("${mins} min")
+        if (avgHrBpm != null && avgHrBpm > 0) parts.add("$avgHrBpm bpm")
+        return parts.joinToString(" · ").ifBlank { name.ifBlank { sportLabel } }
+    }
+}
+
+@Serializable
 data class TrainingProfile(
     @SerialName("goal_race") val goalRace: String = "half_marathon",
     @SerialName("goal_label") val goalLabel: String = "Half Marathon",
@@ -538,6 +570,7 @@ data class TrainingProfile(
     @SerialName("strength_style_label") val strengthStyleLabel: String = "Functional Strength (A–E)",
     @SerialName("weekly_runs_goal") val weeklyRunsGoal: Int = 2,
     @SerialName("weekly_strength_goal") val weeklyStrengthGoal: Int = 3,
+    @SerialName("enabled_sports") val enabledSports: List<String> = emptyList(),
     val notes: String = ""
 )
 
@@ -550,7 +583,29 @@ data class TrainingProfileUpdateRequest(
     @SerialName("strength_style") val strengthStyle: String = "functional_blocks",
     @SerialName("weekly_runs_goal") val weeklyRunsGoal: Int = 2,
     @SerialName("weekly_strength_goal") val weeklyStrengthGoal: Int = 3,
+    @SerialName("enabled_sports") val enabledSports: List<String> = emptyList(),
     val notes: String = ""
+)
+
+@Serializable
+data class ExtraSportStatus(
+    val sport: String = "",
+    val label: String = "",
+    @SerialName("sessions_30d") val sessions30d: Int = 0,
+    @SerialName("last_date") val lastDate: String? = null,
+    @SerialName("active_for_ai") val activeForAi: Boolean = false
+)
+
+@Serializable
+data class SuggestedExtraSportWorkout(
+    val sport: String = "",
+    @SerialName("sport_label") val sportLabel: String = "",
+    val title: String = "",
+    @SerialName("duration_minutes") val durationMinutes: Int = 45,
+    val intensity: String = "",
+    val rationale: String = "",
+    @SerialName("coach_tip") val coachTip: String = "",
+    val segments: List<String> = emptyList()
 )
 
 @Serializable
@@ -654,8 +709,10 @@ data class CoachPlan(
     @SerialName("coach_overview") val coachOverview: String = "",
     @SerialName("last_refinement") val lastRefinement: String? = null,
     @SerialName("training_profile") val trainingProfile: TrainingProfile = TrainingProfile(),
+    @SerialName("enabled_sports_status") val enabledSportsStatus: List<ExtraSportStatus> = emptyList(),
     @SerialName("run_workout") val runWorkout: SuggestedRunWorkout = SuggestedRunWorkout(),
-    @SerialName("strength_workout") val strengthWorkout: SuggestedStrengthWorkout = SuggestedStrengthWorkout()
+    @SerialName("strength_workout") val strengthWorkout: SuggestedStrengthWorkout = SuggestedStrengthWorkout(),
+    @SerialName("extra_sport_workout") val extraSportWorkout: SuggestedExtraSportWorkout? = null
 ) {
     fun sourceBadge(): String = when (source.lowercase()) {
         "vertex_gemini", "gemini_api", "gemini" -> "Gemini AI"

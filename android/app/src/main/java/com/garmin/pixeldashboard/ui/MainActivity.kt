@@ -16,6 +16,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +70,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,7 +82,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.app.Activity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -115,7 +121,14 @@ class MainActivity : ComponentActivity() {
         deepLinkSection.value = intent?.getStringExtra(DeepLinks.EXTRA_SECTION)
         enableEdgeToEdge()
         setContent {
-            GarminTheme {
+            val themeStored by DashboardStore.stateFlow(applicationContext).collectAsState(initial = null)
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when (themeStored?.config?.themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> systemDark
+            }
+            GarminTheme(darkTheme = useDarkTheme) {
                 GarminDashboardApp(
                     activeSection = deepLinkSection.value,
                     onSelectSection = { deepLinkSection.value = it }
@@ -139,6 +152,15 @@ private fun GarminTheme(
     content: @Composable () -> Unit
 ) {
     val palette = if (darkTheme) DarkAppColors else LightAppColors
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insets = WindowCompat.getInsetsController(window, view)
+            insets.isAppearanceLightStatusBars = !darkTheme
+            insets.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
     val colorScheme = if (darkTheme) {
         darkColorScheme(
             primary = palette.cyan,
@@ -399,6 +421,36 @@ private fun GarminDashboardApp(
         }
     }
 
+    val triggerToggleExtraSport: (String) -> Unit = { sportKey ->
+        scope.launch {
+            val cur = stored?.coachPlan?.trainingProfile ?: stored?.trainingProfile ?: TrainingProfile(
+                weeklyRunsGoal = weeklyRunsGoal,
+                weeklyStrengthGoal = weeklyStrengthGoal
+            )
+            val nextSports = cur.enabledSports.toMutableList().apply {
+                if (contains(sportKey)) remove(sportKey) else add(sportKey)
+            }
+            isSavingGoal = true
+            val req = TrainingProfileUpdateRequest(
+                goalRace = cur.goalRace,
+                goalWeeks = if (cur.goalRace != "hybrid_fitness") (cur.weeksToRace ?: cur.goalWeeks) else null,
+                targetTime = cur.targetTime,
+                strengthStyle = cur.strengthStyle,
+                weeklyRunsGoal = cur.weeklyRunsGoal,
+                weeklyStrengthGoal = cur.weeklyStrengthGoal,
+                enabledSports = nextSports,
+                notes = cur.notes
+            )
+            DashboardRepository.updateTrainingProfile(context, req).onSuccess {
+                statusNote = "Updated extra sports."
+                DashboardRepository.fetchCoachPlan(context, force = true)
+            }.onFailure { ex ->
+                statusNote = "Could not update sports: ${ex.message}"
+            }
+            isSavingGoal = false
+        }
+    }
+
     val triggerSaveGoal: (TrainingProfileUpdateRequest) -> Unit = { req ->
         scope.launch {
             isSavingGoal = true
@@ -637,8 +689,12 @@ private fun GarminDashboardApp(
     }
 
     if (showSettingsSheet) {
+        val activeSports = (stored?.coachPlan?.trainingProfile ?: stored?.trainingProfile)?.enabledSports ?: emptyList()
         SettingsBottomSheet(
             userEmail = stored?.config?.userEmail.orEmpty(),
+            themeMode = stored?.config?.themeMode ?: "system",
+            enabledSports = activeSports,
+            isSavingSports = isSavingGoal,
             serverUrl = serverUrl,
             apiKey = apiKey,
             refreshMinutes = refreshMinutes,
@@ -647,6 +703,10 @@ private fun GarminDashboardApp(
             isSyncing = isSyncing,
             statusNote = statusNote,
             lastError = stored?.lastError,
+            onThemeModeChange = { mode ->
+                scope.launch { DashboardStore.saveThemeMode(context, mode) }
+            },
+            onToggleExtraSport = triggerToggleExtraSport,
             onServerUrlChange = { serverUrl = it },
             onApiKeyChange = { apiKey = it },
             onRefreshMinutesChange = { refreshMinutes = it },
@@ -869,6 +929,7 @@ fun DashboardScaffold(
                         when (selectedTab) {
                             0 -> TodayTabContent(
                                 snapshot = snapshot,
+                                enabledSports = (coachPlan?.trainingProfile ?: trainingProfile)?.enabledSports ?: emptyList(),
                                 weeklyRunsGoal = weeklyRunsGoal,
                                 weeklyStrengthGoal = weeklyStrengthGoal,
                                 onOpenSection = onOpenSection,
@@ -1028,6 +1089,7 @@ private fun FloatingPillBottomBar(
 @Composable
 private fun TodayTabContent(
     snapshot: DashboardSnapshot,
+    enabledSports: List<String>,
     weeklyRunsGoal: Int,
     weeklyStrengthGoal: Int,
     onOpenSection: (String) -> Unit,
@@ -1421,6 +1483,26 @@ private fun TodayTabContent(
                     }
                 }
             }
+            val extraActs = snapshot.recentExtraActivities.filter { it.sport in enabledSports }
+            extraActs.forEach { ex ->
+                HorizontalDivider(color = palette.trackBg)
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { ex.resolvedGarminUrl()?.let { onOpenGarminUrl(it) } },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${ex.sportLabel} · ${ex.shortDate()}", color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(ex.summaryLine(), color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    ex.resolvedGarminUrl()?.let { url ->
+                        TextButton(onClick = { onOpenGarminUrl(url) }) {
+                            Text("Garmin", color = palette.emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(3.dp))
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1698,10 +1780,13 @@ private fun WidgetsTabContent(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsBottomSheet(
     userEmail: String,
+    themeMode: String,
+    enabledSports: List<String>,
+    isSavingSports: Boolean,
     serverUrl: String,
     apiKey: String,
     refreshMinutes: Int,
@@ -1710,6 +1795,8 @@ private fun SettingsBottomSheet(
     isSyncing: Boolean,
     statusNote: String?,
     lastError: String?,
+    onThemeModeChange: (String) -> Unit,
+    onToggleExtraSport: (String) -> Unit,
     onServerUrlChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
     onRefreshMinutesChange: (Int) -> Unit,
@@ -1761,6 +1848,98 @@ private fun SettingsBottomSheet(
             } else {
                 OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth()) {
                     Text("Sign Out / Switch Account", color = palette.coral)
+                }
+            }
+
+            // Appearance Theme Selector (System / Dark / Light)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Appearance",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.bgPill)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("system" to "System", "dark" to "Dark", "light" to "Light").forEach { (key, label) ->
+                            val selected = themeMode == key
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selected) palette.bgTile else Color.Transparent)
+                                    .clickable { onThemeModeChange(key) }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) palette.emerald else palette.textMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Optional Extra Sports (30-Day AI Gate)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Extra Sports",
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isSavingSports) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.emerald)
+                        }
+                    }
+                    Text(
+                        text = "AI Coach only suggests these if logged on Garmin in the last 30 days.",
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(
+                            "bike" to "Bike",
+                            "hike" to "Hike",
+                            "swim" to "Swim",
+                            "kitesurfing" to "Kitesurfing"
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = key in enabledSports,
+                                onClick = { if (!isSavingSports) onToggleExtraSport(key) },
+                                enabled = !isSavingSports,
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
                 }
             }
 

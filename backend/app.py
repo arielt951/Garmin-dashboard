@@ -30,6 +30,8 @@ from analytics import (
     update_strength_activity_sets,
 )
 from coach import (
+    EXTRA_SPORT_LABELS,
+    classify_extra_sport,
     default_training_profile,
     generate_coach_plan,
     normalize_training_profile,
@@ -616,7 +618,7 @@ def _fetch_live_dashboard(
         _has_readiness_data,
         max_lookback_days=3,
     )
-    activities = _safe_call("get_activities", client.get_activities, 0, 20) or []
+    activities = _safe_call("get_activities", client.get_activities, 0, 40) or []
     lactate = _safe_call("get_lactate_threshold", client.get_lactate_threshold) or {}
     endurance = _safe_call("get_endurance_score", client.get_endurance_score, start_14d, today_iso) or {}
     hill_raw = _safe_call("get_hill_score", client.get_hill_score, start_14d, today_iso) or {}
@@ -823,6 +825,8 @@ def _fetch_live_dashboard(
     latest_act_payload = None
     last_run_act: Optional[Dict[str, Any]] = None
     last_strength_act: Optional[Dict[str, Any]] = None
+    extra_by_sport: Dict[str, Dict[str, Any]] = {}
+    cutoff_30d = today - timedelta(days=30)
 
     if isinstance(activities, list):
         if activities:
@@ -830,6 +834,7 @@ def _fetch_live_dashboard(
 
         for act in activities:
             type_key = ((act.get("activityType") or {}).get("typeKey") or "").lower()
+            act_name = str(act.get("activityName") or "")
             start_str = act.get("startTimeLocal") or ""
             act_date: Optional[date] = None
             if len(start_str) >= 10:
@@ -845,6 +850,24 @@ def _fetch_live_dashboard(
                 last_run_act = act
             if is_strength and last_strength_act is None:
                 last_strength_act = act
+
+            if act_date is not None and act_date >= cutoff_30d:
+                extra_key = classify_extra_sport(type_key, act_name)
+                if extra_key is not None and extra_key not in extra_by_sport:
+                    aid = act.get("activityId")
+                    extra_by_sport[extra_key] = {
+                        "id": int(aid) if aid is not None else None,
+                        "sport": extra_key,
+                        "sport_label": EXTRA_SPORT_LABELS[extra_key],
+                        "name": act_name or EXTRA_SPORT_LABELS[extra_key],
+                        "start_time": start_str,
+                        "duration_seconds": int(round(float(act.get("duration") or 0.0))),
+                        "distance_meters": round(float(act.get("distance") or 0.0), 1),
+                        "avg_hr_bpm": int(round(float(act["averageHR"]))) if act.get("averageHR") else None,
+                        "calories": int(round(float(act["calories"]))) if act.get("calories") else None,
+                        "elevation_gain_m": int(round(float(act["elevationGain"]))) if act.get("elevationGain") else None,
+                        "garmin_url": f"https://connect.garmin.com/modern/activity/{aid}" if aid is not None else None,
+                    }
 
             if act_date is not None and act_date >= week_start:
                 if is_run:
@@ -978,6 +1001,7 @@ def _fetch_live_dashboard(
         "latest_activity": latest_act_payload,
         "last_run": last_run_payload,
         "last_strength": last_strength_payload,
+        "recent_extra_activities": list(extra_by_sport.values()),
     }
     payload["ai_summary"] = _build_ai_summary(payload, now_dt)
     return payload
@@ -1176,6 +1200,7 @@ class TrainingProfileUpdate(BaseModel):
     strength_style: Optional[str] = None
     weekly_runs_goal: Optional[int] = None
     weekly_strength_goal: Optional[int] = None
+    enabled_sports: Optional[List[str]] = None
     notes: Optional[str] = None
 
 

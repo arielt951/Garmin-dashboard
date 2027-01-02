@@ -355,7 +355,7 @@ fun RoutePlannerContent(
     onDismiss: () -> Unit = {}
 ) {
     val palette = LocalAppColors.current
-    val isDark = isSystemInDarkTheme()
+    val isDark = palette.isDark
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -791,6 +791,7 @@ fun RoutePlannerContent(
                                 },
                                 "AndroidMap"
                             )
+                            tag = isDark
                             loadDataWithBaseURL(
                                 "https://garmin-live-dashboard.app/",
                                 buildBundledLeafletHtml(ctx, isDark, startLat, startLon),
@@ -799,6 +800,20 @@ fun RoutePlannerContent(
                                 null
                             )
                             webViewRef = this
+                        }
+                    },
+                    update = { wv ->
+                        val prevDark = wv.tag as? Boolean
+                        if (prevDark != isDark) {
+                            wv.tag = isDark
+                            mapReady = false
+                            wv.loadDataWithBaseURL(
+                                "https://garmin-live-dashboard.app/",
+                                buildBundledLeafletHtml(wv.context, isDark, startLat, startLon),
+                                "text/html",
+                                "UTF-8",
+                                null
+                            )
                         }
                     }
                 )

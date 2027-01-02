@@ -28,12 +28,16 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Landscape
+import androidx.compose.material.icons.rounded.PedalBike
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pool
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,9 +70,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.garmin.pixeldashboard.data.CoachPlan
+import com.garmin.pixeldashboard.data.ExtraSportStatus
 import com.garmin.pixeldashboard.data.PushWorkoutResponse
 import com.garmin.pixeldashboard.data.RunWorkoutStep
 import com.garmin.pixeldashboard.data.StrengthBlock
+import com.garmin.pixeldashboard.data.SuggestedExtraSportWorkout
 import com.garmin.pixeldashboard.data.SuggestedRunWorkout
 import com.garmin.pixeldashboard.data.SuggestedStrengthWorkout
 import com.garmin.pixeldashboard.data.TrainingProfile
@@ -98,13 +104,21 @@ fun CoachTabContent(
     val palette = LocalAppColors.current
     val activeProfile = coachPlan?.trainingProfile ?: trainingProfile ?: TrainingProfile()
 
-    var selectedModality by remember { mutableIntStateOf(0) } // 0 = Run, 1 = Strength
+    var selectedModality by remember { mutableIntStateOf(0) } // 0 = Run, 1 = Strength, 2 = Extra Sport
     var didAutoPickModality by remember { mutableStateOf(false) }
 
-    LaunchedEffect(coachPlan?.generatedAt) {
-        if (coachPlan != null && !didAutoPickModality) {
-            selectedModality = if (coachPlan.recommendedToday.equals("strength", true)) 1 else 0
-            didAutoPickModality = true
+    LaunchedEffect(coachPlan?.generatedAt, coachPlan?.extraSportWorkout?.sport) {
+        if (coachPlan != null) {
+            if (!didAutoPickModality) {
+                selectedModality = when {
+                    coachPlan.extraSportWorkout != null && coachPlan.recommendedToday.equals(coachPlan.extraSportWorkout.sport, true) -> 2
+                    coachPlan.recommendedToday.equals("strength", true) -> 1
+                    else -> 0
+                }
+                didAutoPickModality = true
+            } else if (selectedModality == 2 && coachPlan.extraSportWorkout == null) {
+                selectedModality = 0
+            }
         }
     }
 
@@ -173,6 +187,31 @@ fun CoachTabContent(
                         color = palette.textSecondary,
                         bg = palette.bgPill
                     )
+                }
+            }
+
+            if (activeProfile.enabledSports.isNotEmpty()) {
+                val statusMap = (coachPlan?.enabledSportsStatus ?: emptyList()).associateBy { it.sport }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    activeProfile.enabledSports.forEach { sp ->
+                        val st = statusMap[sp]
+                        val lbl = when (sp) {
+                            "bike" -> "Bike"
+                            "hike" -> "Hike"
+                            "swim" -> "Swim"
+                            "kitesurfing" -> "Kitesurfing"
+                            else -> sp.replaceFirstChar { it.uppercase() }
+                        }
+                        val active = st?.activeForAi == true
+                        CoachBadge(
+                            text = if (active) "$lbl · ${st?.sessions30d ?: 0} in 30d" else "$lbl (no 30d log)",
+                            color = if (active) palette.emerald else palette.textMuted,
+                            bg = if (active) palette.bentoEmeraldBg else palette.bgPill
+                        )
+                    }
                 }
             }
         }
@@ -325,7 +364,8 @@ fun CoachTabContent(
         }
     }
 
-    // 4. Segmented Modality Selector: Run vs Strength (Bento pill track)
+    // 4. Segmented Modality Selector: Run vs Strength (+ active 30-day Extra Sport if available)
+    val extraWorkout = coachPlan.extraSportWorkout
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -335,7 +375,7 @@ fun CoachTabContent(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         ModalityToggleButton(
-            label = "Run Session",
+            label = if (extraWorkout != null) "Run" else "Run Session",
             isRecommended = coachPlan.recommendedToday.equals("run", true),
             selected = selectedModality == 0,
             accent = palette.cyan,
@@ -366,11 +406,36 @@ fun CoachTabContent(
             onClick = { selectedModality = 1 },
             modifier = Modifier.weight(1f)
         )
+        if (extraWorkout != null) {
+            val extraIcon = when (extraWorkout.sport.lowercase()) {
+                "bike" -> Icons.Rounded.PedalBike
+                "hike" -> Icons.Rounded.Landscape
+                "swim" -> Icons.Rounded.Pool
+                "kitesurfing" -> Icons.Rounded.Waves
+                else -> Icons.Rounded.AutoAwesome
+            }
+            ModalityToggleButton(
+                label = extraWorkout.sportLabel.ifBlank { extraWorkout.sport.replaceFirstChar { it.uppercase() } },
+                isRecommended = coachPlan.recommendedToday.equals(extraWorkout.sport, true),
+                selected = selectedModality == 2,
+                accent = palette.emerald,
+                icon = {
+                    Icon(
+                        imageVector = extraIcon,
+                        contentDescription = null,
+                        tint = if (selectedModality == 2) palette.emerald else palette.textMuted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = { selectedModality = 2 },
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 
     // 5. Active Suggested Workout Card
-    if (selectedModality == 0) {
-        SuggestedRunCard(
+    when {
+        selectedModality == 0 -> SuggestedRunCard(
             workout = coachPlan.runWorkout,
             isPushing = pushingType == "run",
             pushedResult = pushedRun,
@@ -378,8 +443,11 @@ fun CoachTabContent(
             onPlanRoute = { onOpenRoutePlanner(coachPlan.runWorkout.estimatedDistanceKm.coerceIn(2.0, 25.0)) },
             onOpenGarminUrl = onOpenGarminUrl
         )
-    } else {
-        SuggestedStrengthCard(
+        selectedModality == 2 && extraWorkout != null -> SuggestedExtraSportCard(
+            workout = extraWorkout,
+            status = coachPlan.enabledSportsStatus.firstOrNull { it.sport == extraWorkout.sport }
+        )
+        else -> SuggestedStrengthCard(
             workout = coachPlan.strengthWorkout,
             isPushing = pushingType == "strength",
             pushedResult = pushedStrength,
@@ -391,11 +459,15 @@ fun CoachTabContent(
 
     // 6. Coach Correction / Refinement Prompt Bar
     var correctionText by remember { mutableStateOf("") }
-    val activeTarget = if (selectedModality == 0) "run" else "strength"
-    val quickTweaks = if (selectedModality == 0) {
-        listOf("Shorter (30 min)", "Easier / Zone 2", "Tomorrow evening", "Make it tempo")
-    } else {
-        listOf("Shorter (30 min)", "Dumbbells only", "Lighter RPE", "Upper body only")
+    val activeTarget = when {
+        selectedModality == 0 -> "run"
+        selectedModality == 2 && extraWorkout != null -> "extra"
+        else -> "strength"
+    }
+    val quickTweaks = when {
+        selectedModality == 0 -> listOf("Shorter (30 min)", "Easier / Zone 2", "Tomorrow evening", "Make it tempo")
+        selectedModality == 2 && extraWorkout != null -> listOf("Shorter (30 min)", "Easier recovery", "Harder endurance")
+        else -> listOf("Shorter (30 min)", "Dumbbells only", "Lighter RPE", "Upper body only")
     }
     val submitCorrection: () -> Unit = {
         val clean = correctionText.trim()
@@ -418,7 +490,11 @@ fun CoachTabContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (selectedModality == 0) "Tweak this run plan" else "Tweak this strength plan",
+                        text = when {
+                            selectedModality == 0 -> "Tweak this run plan"
+                            selectedModality == 2 && extraWorkout != null -> "Tweak this ${extraWorkout.sportLabel.lowercase()} plan"
+                            else -> "Tweak this strength plan"
+                        },
                         color = palette.cyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -1097,6 +1173,101 @@ private fun CoachBadge(text: String, color: Color, bg: Color) {
     }
 }
 
+@Composable
+private fun SuggestedExtraSportCard(
+    workout: SuggestedExtraSportWorkout,
+    status: ExtraSportStatus?
+) {
+    val palette = LocalAppColors.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = palette.bgTile),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = workout.sportLabel.ifBlank { workout.sport.replaceFirstChar { it.uppercase() } },
+                        color = palette.emerald,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = workout.title,
+                        color = palette.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                status?.let {
+                    CoachBadge(
+                        text = "${it.sessions30d} in 30d",
+                        color = palette.emerald,
+                        bg = palette.bentoEmeraldBg
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CoachBadge(text = "${workout.durationMinutes} min", color = palette.cyan, bg = palette.bgPill)
+                if (workout.intensity.isNotBlank()) {
+                    CoachBadge(text = workout.intensity, color = palette.amber, bg = palette.bgPill)
+                }
+            }
+            if (workout.rationale.isNotBlank()) {
+                Text(
+                    text = workout.rationale,
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            }
+            if (workout.segments.isNotEmpty()) {
+                HorizontalDivider(color = palette.trackBg)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    workout.segments.forEachIndexed { idx, seg ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.bgPill)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${idx + 1}.",
+                                color = palette.emerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = seg,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+            if (workout.coachTip.isNotBlank()) {
+                Text(
+                    text = "Coach tip: ${workout.coachTip}",
+                    color = palette.textMuted,
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TrainingGoalSheet(
@@ -1116,6 +1287,7 @@ fun TrainingGoalSheet(
     var strengthStyle by remember(currentProfile) { mutableStateOf(currentProfile.strengthStyle) }
     var runsPerWeek by remember(currentProfile) { mutableIntStateOf(currentProfile.weeklyRunsGoal.coerceIn(1, 7)) }
     var strengthPerWeek by remember(currentProfile) { mutableIntStateOf(currentProfile.weeklyStrengthGoal.coerceIn(1, 7)) }
+    var enabledSports by remember(currentProfile) { mutableStateOf(currentProfile.enabledSports.toSet()) }
     var notes by remember(currentProfile) { mutableStateOf(currentProfile.notes) }
 
     val raceOptions = listOf(
@@ -1242,6 +1414,35 @@ fun TrainingGoalSheet(
                 }
             }
 
+            // 4b. Optional Extra Sports (30-Day AI Gate)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Optional extra sports", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "AI Coach only recommends these if you logged them on Garmin in the last 30 days.",
+                    color = palette.textMuted,
+                    fontSize = 11.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        "bike" to "Bike",
+                        "hike" to "Hike",
+                        "swim" to "Swim",
+                        "kitesurfing" to "Kitesurfing"
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = key in enabledSports,
+                            onClick = {
+                                enabledSports = if (key in enabledSports) enabledSports - key else enabledSports + key
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
             // 5. Optional Notes
             OutlinedTextField(
                 value = notes,
@@ -1262,6 +1463,7 @@ fun TrainingGoalSheet(
                             strengthStyle = strengthStyle,
                             weeklyRunsGoal = runsPerWeek,
                             weeklyStrengthGoal = strengthPerWeek,
+                            enabledSports = enabledSports.toList(),
                             notes = notes.trim()
                         )
                     )

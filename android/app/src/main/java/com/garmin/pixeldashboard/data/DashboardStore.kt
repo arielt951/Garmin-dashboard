@@ -21,7 +21,8 @@ data class DashboardConfig(
     val userEmail: String = "",
     val refreshMinutes: Int = 30,
     val weeklyRunsGoal: Int = 2,
-    val weeklyStrengthGoal: Int = 3
+    val weeklyStrengthGoal: Int = 3,
+    val themeMode: String = "system" // "system" | "dark" | "light"
 ) {
     fun effectiveServerUrl(): String =
         serverUrl.trim().trimEnd('/').ifBlank { BuildConfig.DEFAULT_BACKEND_URL.trim().trimEnd('/') }
@@ -45,6 +46,7 @@ object DashboardStore {
     private val KEY_REFRESH_MINUTES = intPreferencesKey("refresh_minutes")
     private val KEY_WEEKLY_RUNS_GOAL = intPreferencesKey("weekly_runs_goal")
     private val KEY_WEEKLY_STRENGTH_GOAL = intPreferencesKey("weekly_strength_goal")
+    private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
     private val KEY_SNAPSHOT_JSON = stringPreferencesKey("snapshot_json")
     private val KEY_COACH_PLAN_JSON = stringPreferencesKey("coach_plan_json")
     private val KEY_TRAINING_PROFILE_JSON = stringPreferencesKey("training_profile_json")
@@ -77,7 +79,8 @@ object DashboardStore {
                     userEmail = prefs[KEY_USER_EMAIL].orEmpty(),
                     refreshMinutes = prefs[KEY_REFRESH_MINUTES] ?: 30,
                     weeklyRunsGoal = prefs[KEY_WEEKLY_RUNS_GOAL] ?: 2,
-                    weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3
+                    weeklyStrengthGoal = prefs[KEY_WEEKLY_STRENGTH_GOAL] ?: 3,
+                    themeMode = prefs[KEY_THEME_MODE] ?: "system"
                 ),
                 snapshot = parsed,
                 coachPlan = parsedCoach,
@@ -165,6 +168,17 @@ object DashboardStore {
             prefs[KEY_TRAINING_PROFILE_JSON] = encodedProfile
             prefs[KEY_WEEKLY_RUNS_GOAL] = profile.weeklyRunsGoal.coerceIn(1, 7)
             prefs[KEY_WEEKLY_STRENGTH_GOAL] = profile.weeklyStrengthGoal.coerceIn(1, 7)
+        }
+    }
+
+    suspend fun saveThemeMode(context: Context, mode: String) {
+        val clean = when (mode.trim().lowercase()) {
+            "dark" -> "dark"
+            "light" -> "light"
+            else -> "system"
+        }
+        context.applicationContext.dashboardDataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = clean
         }
     }
 
